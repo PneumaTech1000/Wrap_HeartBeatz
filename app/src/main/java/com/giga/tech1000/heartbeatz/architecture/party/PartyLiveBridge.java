@@ -136,6 +136,16 @@ public final class PartyLiveBridge {
     }
 
     @NonNull
+    @NonNull
+    public androidx.lifecycle.LiveData<PartyFailure> observeFailures() {
+        return PartyFailureReporter.get().latestFailure();
+    }
+
+    @NonNull
+    public androidx.lifecycle.LiveData<PartyFailure> observeHardFailures() {
+        return PartyFailureReporter.get().latestHardFailure();
+    }
+
     public TimeEngine timeEngine() {
         return timeEngine;
     }
@@ -274,7 +284,10 @@ public final class PartyLiveBridge {
         if (guestSyncObserver != null) {
             try {
                 syncRepo.getSync().removeObserver(guestSyncObserver);
-            } catch (Exception ignored) { }
+            } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
             guestSyncObserver = null;
         }
         if (queueRepo != null) {
@@ -313,6 +326,7 @@ public final class PartyLiveBridge {
         syncQualityLive.postValue(PartySyncQuality.UNKNOWN);
         com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
                 .get().clearParty();
+        PartyFailureReporter.get().clear();
     }
 
     public void attachPlaybackForGuest(@Nullable PlaybackStateRepository repo) {
@@ -369,7 +383,12 @@ public final class PartyLiveBridge {
             try {
                 long dur = 0L;
                 if (playback != null) {
-                    try { dur = playback.getCurrentDurationSync(); } catch (Exception ignored) {}
+                    try {
+                        dur = playback.getCurrentDurationSync();
+                    } catch (Exception e) {
+                        PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                                "PartyLiveBridge", "read duration for SET publish", e);
+                    }
                 }
                 queueRepo.hostMarkTrackReady(
                         activePartyId,
@@ -434,18 +453,27 @@ public final class PartyLiveBridge {
             if (songObserver != null) {
                 try {
                     playback.getCurrentSong().removeObserver(songObserver);
-                } catch (Exception ignored) { }
+                } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
             }
             if (playingObserver != null) {
                 try {
                     playback.isPlaying().removeObserver(playingObserver);
-                } catch (Exception ignored) { }
+                } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
             }
         }
         if (uploadObserver != null) {
             try {
                 uploader.getStatus().removeObserver(uploadObserver);
-            } catch (Exception ignored) { }
+            } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
         }
         songObserver = null;
         playingObserver = null;
@@ -463,7 +491,10 @@ public final class PartyLiveBridge {
         String dataPath = null;
         try {
             dataPath = song.getData();
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
 
         // Already playing the party cloud URL for this track — do not re-upload
         if (lastMediaUrl != null
@@ -649,7 +680,10 @@ public final class PartyLiveBridge {
         long dur = 0;
         try {
             dur = playback.getCurrentDurationSync();
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
 
         boolean needEpoch = forceEpoch || forceScheduleId == 0;
         long scheduleId;
@@ -807,7 +841,10 @@ public final class PartyLiveBridge {
             if (playback != null) {
                 local = playback.getCurrentPositionSync();
             }
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "PartyLiveBridge", "read position for SET metrics", e);
+        }
         PartyServerClock clock = PartyServerClock.get();
         long serverNow = clock.isReady() ? clock.serverNowMs() : -1L;
         long epochAge = (sync.hasEpoch() && serverNow > 0)

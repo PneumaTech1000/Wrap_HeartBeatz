@@ -14,6 +14,8 @@ import androidx.lifecycle.MutableLiveData;
 import com.giga.tech1000.heartbeatz.architecture.repositories.PlaybackStateRepository;
 
 import com.giga.tech1000.heartbeatz.architecture.party.PartyLog;
+import com.giga.tech1000.heartbeatz.architecture.party.PartyFailureCode;
+import com.giga.tech1000.heartbeatz.architecture.party.PartyFailureReporter;
 import com.giga.tech1000.heartbeatz.architecture.party.playhead.GuestPlayheadExecutor;
 import com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority;
 
@@ -689,7 +691,10 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
                     try {
                         guardedSpeed(1.0f);
                         lastAppliedRate = 1.0f;
-                    } catch (Exception ignored) { }
+                    } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "playback probe failed", e);
+        }
                 }
                 if (a.isPlaying) ensurePlayingOnce(now);
                 break;
@@ -724,7 +729,10 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
                         lastPlayRequestMonoMs = now;
                         PartyLog.i("SET", "soft recover seek liveIdeal=" + liveIdeal
                                 + " localWas=" + local);
-                    } catch (Exception ignored) { }
+                    } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "playback probe failed", e);
+        }
                 } else {
                     PartyLog.d("SET", "stale-path free-run local=" + local
                             + " liveIdeal=" + liveIdeal);
@@ -747,7 +755,10 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
                 guardedPlay();
                 lastPlayRequestMonoMs = nowMono;
             }
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "playback probe failed", e);
+        }
     }
 
     private void forceSilent() {
@@ -756,7 +767,10 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
             guardedPause();
             guardedSpeed(1.0f);
             lastPlayRequestMonoMs = 0;
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "playback probe failed", e);
+        }
     }
 
     private long safePos() {
@@ -812,7 +826,8 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
         try {
             playback.seekTo(positionMs);
         } catch (Exception e) {
-            PartyLog.w("TimeEnginePlayerBridge", "seek failed: " + e.getMessage());
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "seek to " + positionMs, e);
         }
     }
 
@@ -823,7 +838,8 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
                 playback.play();
             }
         } catch (Exception e) {
-            PartyLog.w("TimeEnginePlayerBridge", "play failed: " + e.getMessage());
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "play", e);
         }
     }
 
@@ -833,7 +849,8 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
             playback.pause();
             playback.setPlaybackSpeed(1.0f);
         } catch (Exception e) {
-            PartyLog.w("TimeEnginePlayerBridge", "pause failed: " + e.getMessage());
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "pause", e);
         }
     }
 
@@ -842,7 +859,8 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
         try {
             playback.setPlaybackSpeed(rate);
         } catch (Exception e) {
-            PartyLog.w("TimeEnginePlayerBridge", "speed failed: " + e.getMessage());
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "setPlaybackSpeed " + rate, e);
         }
     }
 
