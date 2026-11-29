@@ -61,6 +61,20 @@ public class FragmentFreeShelf extends Fragment {
         recycler.setLayoutManager(new LinearLayoutManager(requireContext()));
         recycler.setAdapter(adapter);
 
+        // B5: keep mini player elevated; pad list under chrome
+        try {
+            var chrome = com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp
+                    .container(requireContext()).playerChrome();
+            chrome.updateSystemInsets(view);
+            chrome.getInsets().observe(getViewLifecycleOwner(), insets -> {
+                if (insets == null) return;
+                com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator
+                        .applyBottomPadding(recycler, insets.contentBottomPaddingPx);
+            });
+            com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator
+                    .applyBottomPadding(recycler, chrome.current().contentBottomPaddingPx);
+        } catch (Exception ignored) { }
+
         fab.setOnClickListener(v -> viewModel.refresh());
 
         viewModel.getTracks().observe(getViewLifecycleOwner(), list -> {

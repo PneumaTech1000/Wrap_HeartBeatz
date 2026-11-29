@@ -256,7 +256,7 @@ Reuse `FragmentBottomSheetQueue` as party queue when live; keep chat separate.
 
 ---
 
-### B5. Mini player everywhere
+### B5. Mini player everywhere **(done)**
 
 **Goal:** Playback never feels stranded.
 

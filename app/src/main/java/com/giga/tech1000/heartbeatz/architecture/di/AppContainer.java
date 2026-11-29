@@ -44,6 +44,7 @@ public final class AppContainer {
     private final FreeShelfRepository freeShelfRepository;
     private final LibraryScanCoordinator libraryScanCoordinator;
     private final PartyLiveBridge partyLiveBridge;
+    private final com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator playerChromeCoordinator;
 
     @Nullable private UIThread uiThread;
     @Nullable private PlaybackStateRepository playbackStateRepository;
@@ -67,6 +68,8 @@ public final class AppContainer {
         this.liveLockManager = new LiveLockManager(appContext);
         this.freeShelfRepository = new FreeShelfRepository(appContext);
         this.libraryScanCoordinator = new LibraryScanCoordinator();
+        this.playerChromeCoordinator =
+                new com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator();
         this.partyLiveBridge = new PartyLiveBridge(
                 partyTrackUploader,
                 partyPlaybackSyncRepository,
@@ -151,6 +154,12 @@ public final class AppContainer {
     @NonNull
     public LibraryScanCoordinator libraryScanCoordinator() {
         return libraryScanCoordinator;
+    }
+
+    /** B5 — mini player / nav bottom insets for secondary screens. */
+    @NonNull
+    public com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator playerChrome() {
+        return playerChromeCoordinator;
     }
 
     /**

@@ -53,6 +53,23 @@ public class FragmentSettings extends Fragment {
         MaterialToolbar toolbar = view.findViewById(R.id.settings_toolbar);
         toolbar.setNavigationOnClickListener(v -> close());
 
+        // B5: dynamic bottom pad so mini player + nav never cover settings rows
+        View scroll = view.findViewById(R.id.settings_scroll);
+        try {
+            var chrome = HeartBeatzApp.container(requireContext()).playerChrome();
+            chrome.updateSystemInsets(view);
+            chrome.getInsets().observe(getViewLifecycleOwner(), insets -> {
+                if (insets != null) {
+                    com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator
+                            .applyBottomPadding(scroll, insets.contentBottomPaddingPx);
+                }
+            });
+            // Seed once in case LiveData already has a value
+            com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator
+                    .applyBottomPadding(scroll, chrome.current().contentBottomPaddingPx);
+        } catch (Exception ignored) {
+        }
+
         bindProfile(view);
         bindAudio(view);
         bindPlayback(view);
@@ -222,14 +239,8 @@ public class FragmentSettings extends Fragment {
         if (openShelf != null) {
             openShelf.setOnClickListener(v -> {
                 close();
-                requireActivity().getSupportFragmentManager()
-                        .beginTransaction()
-                        .setCustomAnimations(
-                                android.R.anim.fade_in, android.R.anim.fade_out,
-                                android.R.anim.fade_in, android.R.anim.fade_out)
-                        .add(R.id.root_container_view, new FragmentFreeShelf(), "free_shelf")
-                        .addToBackStack("free_shelf")
-                        .commitAllowingStateLoss();
+                com.giga.tech1000.heartbeatz.ui.chrome.SecondaryScreenNavigator
+                        .openFreeShelf(requireActivity());
             });
         }
 
@@ -316,6 +327,11 @@ public class FragmentSettings extends Fragment {
 
     /** Open settings above Home/Party content (player panels stay elevated). */
     public static void open(@NonNull androidx.fragment.app.FragmentActivity activity) {
+        com.giga.tech1000.heartbeatz.ui.chrome.SecondaryScreenNavigator.openSettings(activity);
+    }
+
+    /** @deprecated use {@link #open(androidx.fragment.app.FragmentActivity)} */
+    private static void openLegacy(@NonNull androidx.fragment.app.FragmentActivity activity) {
         androidx.fragment.app.FragmentManager fm = activity.getSupportFragmentManager();
         if (fm.findFragmentByTag(TAG) != null) {
             return;

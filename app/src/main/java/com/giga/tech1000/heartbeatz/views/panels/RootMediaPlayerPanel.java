@@ -197,6 +197,14 @@ public class RootMediaPlayerPanel extends BasePanelView implements OnBackPressed
         if (getMultiSlidingUpPanel() != null) {
             getMultiSlidingUpPanel().requestLayout();
         }
+        // B5: secondary screens observe these insets (Settings, Free Shelf)
+        try {
+            com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp
+                    .container(getContext())
+                    .playerChrome()
+                    .publish(getContext(), this, nav);
+        } catch (Exception ignored) {
+        }
     }
 
     @Override

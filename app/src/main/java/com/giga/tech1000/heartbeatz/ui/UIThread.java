@@ -200,6 +200,7 @@ public class UIThread implements IPlaybackCallback {
         if (navPanel != null) {
             navPanel.updatePaddingWhenWhenBarChanged(isPlayerBarVisible());
         }
+        publishPlayerChrome();
     }
 
     @Override
@@ -404,6 +405,18 @@ public class UIThread implements IPlaybackCallback {
         return playbackStateRepository;
     }
 
+
+    /** B5: broadcast mini/nav insets so Settings / Free Shelf pad content correctly. */
+    public void publishPlayerChrome() {
+        try {
+            var chrome = HeartBeatzApp.container(activity).playerChrome();
+            chrome.updateSystemInsets(panelLayout != null ? panelLayout : activity.findViewById(R.id.root_container));
+            chrome.publish(activity, getMediaPlayerPanel(), getNavigationPanel());
+        } catch (Exception e) {
+            android.util.Log.w("UIThread", "publishPlayerChrome failed", e);
+        }
+    }
+
     public void onCreate() {
         panelLayout = activity.findViewById(R.id.root_multi_sliding_up_panel);
         List<Class<?>> items = new ArrayList<>();
@@ -415,6 +428,7 @@ public class UIThread implements IPlaybackCallback {
             RootNavigationBarPanel nav = panelLayout.getAdapter() != null
                     ? panelLayout.getAdapter().getItem(RootNavigationBarPanel.class) : null;
             if (nav != null) UIThreadBridge.setNav(nav);
+            publishPlayerChrome();
         });
     }
 
