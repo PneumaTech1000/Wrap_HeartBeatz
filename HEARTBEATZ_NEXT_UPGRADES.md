@@ -205,7 +205,7 @@ Reuse `FragmentBottomSheetQueue` as party queue when live; keep chat separate.
 
 ## Part B — Non-party product edges
 
-### B1. Serious local DSP (signature edge)
+### B1. Serious local DSP (signature edge) **(done)**
 
 **Goal:** Alone, HeartBeatz sounds different from a stock player.
 

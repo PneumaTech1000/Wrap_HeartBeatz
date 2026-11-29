@@ -36,15 +36,21 @@ public final class DspAudioProcessor extends BaseAudioProcessor {
         encoding = inputAudioFormat.encoding;
         channelCount = Math.max(1, inputAudioFormat.channelCount);
         sampleScratch = new float[MAX_BLOCK_SIZE * channelCount];
-        soundEngine = SoundEngineHolder.configure(
-                inputAudioFormat.sampleRate, MAX_BLOCK_SIZE, channelCount);
+        int rate = inputAudioFormat.sampleRate > 0 ? inputAudioFormat.sampleRate : 48000;
+        soundEngine = SoundEngineHolder.configure(rate, MAX_BLOCK_SIZE, channelCount);
         configured = true;
+        // Ensure native EQ graph exists even if UI has not opened yet
+        if (soundEngine != null) {
+            soundEngine.setEqualizerEnabled(true);
+        }
         return inputAudioFormat;
     }
 
     @Override
     public boolean isActive() {
-        return configured && SoundEngineHolder.isReady();
+        // Stay active once format is known so Media3 keeps us in the chain.
+        // If the native engine is briefly null we still pass PCM through in queueInput.
+        return configured;
     }
 
     @Override

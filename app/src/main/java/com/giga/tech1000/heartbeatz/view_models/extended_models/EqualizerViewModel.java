@@ -170,12 +170,14 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
     public void applySignatureProfile(@NonNull EqSignatureProfile profile) {
         ensureEngine();
         float[] gains = profile.gainsDb;
+        // Align with AudioEngine / Sound_Engine center frequencies
         float[] freqs = {
-                31.5f, 63f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f
+                31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f
         };
         List<ParametricEQBand> bands = new ArrayList<>();
         for (int i = 0; i < 10; i++) {
-            bands.add(new ParametricEQBand(i, freqs[i], gains[i], 1.4f));
+            float g = i < gains.length ? gains[i] : 0f;
+            bands.add(new ParametricEQBand(i, freqs[i], g, 1.2f));
         }
         Preset preset = new Preset();
         preset.setName(profile.displayName);
@@ -183,13 +185,33 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
         preset.setEqBands(bands);
         preset.setLimiterEnabled(profile.preferLimiter);
         if (profile.preferLimiter) {
-            preset.setLimiterThreshold(-1.5f);
+            // Soft ceiling so aggressive Bass/Night curves do not hard-clip
+            preset.setLimiterThreshold(-1.2f);
         }
+        // Force EQ master on before setPreset so gains reach native DSP
+        equalizerEnabled.setValue(true);
         setPreset(preset);
+        if (audioEngine != null) {
+            audioEngine.enableEqualizer(true);
+            if (profile.preferLimiter) {
+                audioEngine.setLimiterEnabled(true);
+                audioEngine.setLimiterThreshold(-1.2f);
+                try {
+                    audioEngine.setLimiterRelease(80f);
+                } catch (Exception ignored) { }
+            } else if (profile == EqSignatureProfile.FLAT) {
+                // Flat: leave limiter as user set; do not force off
+            }
+            // Final hard push so engine recreate races cannot leave silent EQ
+            pushAllBandsToEngine();
+            audioEngine.reapplyAllToDsp();
+        }
         activeSignatureName.setValue(profile.displayName);
         persistCurrentOutputProfile();
+        saveStateToSharedPreferences();
         Log.i(TAG, "signature profile=" + profile.displayName
-                + " limiter=" + profile.preferLimiter);
+                + " limiter=" + profile.preferLimiter
+                + " gains0=" + (gains.length > 0 ? gains[0] : 0));
     }
 
     /** Call when user finishes adjusting bands so the curve sticks to this output. */
@@ -297,6 +319,15 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
             audioEngine = new AudioEngine(0, getApplication());
             android.util.Log.i(TAG, "AudioEngine auto-created for EQ → SoundEngine");
         }
+        return audioEngine;
+    }
+
+    private void ensureEngine() {
+        requireEngine();
+    }
+
+    @Nullable
+    public AudioEngine getAudioEngineOrNull() {
         return audioEngine;
     }
 
@@ -1149,15 +1180,18 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
      */
     private void applyParametricBandsToHardwareFromList(List<ParametricEQBand> bands) {
         if (audioEngine == null || bands == null) return;
-
-        // Convert parametric bands to fixed-band equalizer gains and apply
-        short[] fixedBandGains = convertParametricToFixedBands(bands);
-        if (fixedBandGains != null) {
-            short bandCount = audioEngine.getNumberOfBands();
-            int bandsToApply = Math.min(bandCount, fixedBandGains.length);
-            for (int i = 0; i < bandsToApply; i++) {
-                audioEngine.setEqualizerBandLevel((short) i, fixedBandGains[i]);
-            }
+        // Apply parametric bands directly to DSPark (no fixed-band conversion loss).
+        boolean masterOn = Boolean.TRUE.equals(equalizerEnabled.getValue());
+        audioEngine.enableEqualizer(masterOn || !bands.isEmpty());
+        int n = Math.min(10, bands.size());
+        for (int i = 0; i < n; i++) {
+            ParametricEQBand b = bands.get(i);
+            if (b == null) continue;
+            float freq = b.getFrequencyHz() > 0 ? b.getFrequencyHz() : 0f;
+            float q = b.getQFactor() > 0 ? b.getQFactor() : 1.0f;
+            audioEngine.setParametricEqualizerBand(
+                    i, freq > 0 ? freq : 31.5f * (float) Math.pow(2, i),
+                    b.getGainDb(), q, true);
         }
     }
 

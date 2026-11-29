@@ -10,11 +10,11 @@ import androidx.annotation.Nullable;
 public enum EqSignatureProfile {
     FLAT("Flat", new float[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false),
     /** Club / boom-box oriented low end. */
-    BASS("Bass", new float[]{7.5f, 6.5f, 4.5f, 2f, 0.5f, -0.5f, 0f, 0f, 0.5f, 1f}, true),
+    BASS("Bass", new float[]{8.5f, 7.5f, 5.5f, 2.5f, 0.5f, -0.5f, 0f, 0.5f, 1f, 1.5f}, true),
     /** Late night: reduced harsh highs, mild low cut of extreme sub. */
-    NIGHT("Night", new float[]{2f, 2.5f, 1.5f, 0.5f, 0f, 0f, -0.5f, -1.5f, -3f, -4f}, true),
+    NIGHT("Night", new float[]{2.5f, 3f, 2f, 0.5f, 0f, -0.5f, -1f, -2.5f, -4f, -5.5f}, true),
     /** Speech / podcast intelligibility. */
-    VOICE("Voice", new float[]{-2f, -1f, 0f, 1.5f, 3.5f, 4.5f, 3.5f, 1.5f, 0f, -1f}, true);
+    VOICE("Voice", new float[]{-2.5f, -1.5f, 0f, 2f, 4f, 5.5f, 4.5f, 2f, 0.5f, -1.5f}, true);
 
     public final String displayName;
     /** Length 10, dB. */

@@ -1072,6 +1072,16 @@ public final class EqualizerViewPanel {
         if (id > 0) {
             com.giga.tech1000.visualizer_android.VisualizerManager.get().attachSession(id);
         }
+        // B1: Media3 session ready — re-push EQ/limiter into DSPark in case the
+        // AudioProcessor just configured a new sample rate / recreated the engine.
+        if (vm != null && id > 0) {
+            try {
+                vm.pushAllBandsToEngine();
+                if (vm.getAudioEngineOrNull() != null) {
+                    vm.getAudioEngineOrNull().reapplyAllToDsp();
+                }
+            } catch (Exception ignored) { }
+        }
     }
 
     public int getSessionId() {
