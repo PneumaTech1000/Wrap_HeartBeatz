@@ -729,22 +729,15 @@ public final class PartyLiveBridge {
             sync.receivedAtDeviceMs = System.currentTimeMillis();
         }
 
-        // Sticky URL: host may omit mediaUrl on some packets; never lose a good URL mid-track
-        if (sync.mediaUrl != null && !sync.mediaUrl.isEmpty()) {
-            guestStickyMediaUrl = sync.mediaUrl;
-        }
-        if (sync.objectKey != null && !sync.objectKey.isEmpty()) {
-            guestStickyObjectKey = sync.objectKey;
-        }
-        if ((sync.mediaUrl == null || sync.mediaUrl.isEmpty()) && guestStickyMediaUrl != null) {
-            sync.mediaUrl = guestStickyMediaUrl;
-            if (sync.objectKey == null || sync.objectKey.isEmpty()) {
-                sync.objectKey = guestStickyObjectKey;
-            }
-        }
-
-        boolean hasUrl = sync.mediaUrl != null && !sync.mediaUrl.isEmpty()
-                || (sync.lanMediaUrl != null && !sync.lanMediaUrl.isEmpty());
+        // Sticky URL: pure rules in SetStickyMedia (host heartbeats may omit mediaUrl)
+        SetStickyMedia.Result sticky = SetStickyMedia.apply(
+                sync.mediaUrl, sync.objectKey, sync.lanMediaUrl,
+                guestStickyMediaUrl, guestStickyObjectKey);
+        guestStickyMediaUrl = sticky.stickyUrl;
+        guestStickyObjectKey = sticky.stickyObjectKey;
+        sync.mediaUrl = sticky.mediaUrl;
+        sync.objectKey = sticky.objectKey;
+        boolean hasUrl = sticky.hasPlayableUrl;
 
         if (!hasUrl) {
             PartyLog.d("SET", "guestRx scheduleId=" + sync.scheduleId

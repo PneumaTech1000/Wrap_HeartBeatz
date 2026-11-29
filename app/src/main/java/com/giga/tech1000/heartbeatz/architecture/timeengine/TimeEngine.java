@@ -106,7 +106,7 @@ public final class TimeEngine {
 
     /** @deprecated use {@link #applySchedule(TimeAnchor)} */
     public void feed(@NonNull TimeAnchor anchor) {
-        if (anchor.scheduleId > 0 && anchor.scheduleId < highestScheduleId) {
+        if (SetTimelineMath.isStaleScheduleId(anchor.scheduleId, highestScheduleId)) {
             PartyLog.d("TimeEngine", "ignore stale scheduleId=" + anchor.scheduleId
                     + " < " + highestScheduleId);
             return;
@@ -235,26 +235,22 @@ public final class TimeEngine {
         // STALE_TIMEOUT — that froze ideal at epochMedia+25s and caused a
         // soft-recover seek loop (guest local ran ahead, then snapped back).
         if (a.hasEpoch()) {
-            if (!a.isPlaying) {
-                return clamp(a.epochMediaMs, a.durationMs);
-            }
-            long serverNow = estimatedServerNowMs();
-            long elapsed = Math.max(0L, serverNow - a.epochServerMs);
-            return clamp(a.epochMediaMs + elapsed, a.durationMs);
+            return SetTimelineMath.idealFromEpoch(
+                    a.epochMediaMs,
+                    a.epochServerMs,
+                    estimatedServerNowMs(),
+                    a.isPlaying,
+                    a.durationMs);
         }
 
         // ── Legacy fallback ───────────────────────────────────────────────
-        if (!a.isPlaying) {
-            return clamp(a.positionMs, a.durationMs);
-        }
-
         long sinceRecv = 0L;
         if (a.receivedAtMonoMs > 0) {
             sinceRecv = Math.max(0L, SystemClock.elapsedRealtime() - a.receivedAtMonoMs);
         } else if (a.serverWriteMs >= 0) {
             sinceRecv = Math.max(0L, scheduleNowMs() - a.serverWriteMs);
         }
-        return clamp(a.positionMs + sinceRecv, a.durationMs);
+        return SetTimelineMath.idealLegacy(a.positionMs, a.isPlaying, sinceRecv, a.durationMs);
     }
 
     /** Ms until scheduled release (target server time). Negative if past. */
@@ -310,47 +306,29 @@ public final class TimeEngine {
         TimeAnchor a = latest;
         if (a == null) return Correction.none();
 
-        if (isScheduleStale()) {
-            return Correction.stale(idealTrackPositionMs());
-        }
-
         long ideal = idealTrackPositionMs();
-        if (ideal < 0) return Correction.none();
-
-        long drift = localPositionMs - ideal;
-        long abs = Math.abs(drift);
         long nowMono = SystemClock.elapsedRealtime();
+        SetTimelineMath.CorrectionDecision d = SetTimelineMath.decideLockedCorrection(
+                localPositionMs,
+                ideal,
+                a.isPlaying,
+                isLocalPlaying,
+                isScheduleStale(),
+                HARD_DRIFT_MS,
+                MIN_SEEK_INTERVAL_MS,
+                nowMono,
+                lastSeekMonoMs);
 
-        // Play/pause mismatch always wins
-        if (a.isPlaying != isLocalPlaying) {
-            return Correction.transport(a.isPlaying, ideal, drift);
-        }
-
-        if (!a.isPlaying) {
-            // Frozen timeline — only nudge position if badly off while paused
-            if (abs > HARD_DRIFT_MS
-                    && (nowMono - lastSeekMonoMs) >= MIN_SEEK_INTERVAL_MS) {
-                lastSeekMonoMs = nowMono;
-                return Correction.hardSeek(ideal, drift);
-            }
-            return Correction.none();
-        }
-
-        // Free-run by default. Rate changes cause pitch distortion on many
-        // devices — we only seek on large drift, never pitch-bend.
-        if (abs < HARD_DRIFT_MS) {
-            return Correction.none();
-        }
-
-        // Large drift: one hard seek while staying LOCKED (no STALE mute loop).
-        // Prefer free-run; only seek when clearly off the live timeline.
-        if (abs >= HARD_DRIFT_MS
-                && (nowMono - lastSeekMonoMs) >= MIN_SEEK_INTERVAL_MS) {
+        if (d.kind == SetTimelineMath.CorrectionDecision.Kind.HARD_SEEK) {
             lastSeekMonoMs = nowMono;
-            return Correction.hardSeek(ideal, drift);
+            return Correction.hardSeek(d.idealPositionMs, d.driftMs);
         }
-
-        // Seek throttled — free-run until next window
+        if (d.kind == SetTimelineMath.CorrectionDecision.Kind.TRANSPORT) {
+            return Correction.transport(d.wantPlaying, d.idealPositionMs, d.driftMs);
+        }
+        if (d.kind == SetTimelineMath.CorrectionDecision.Kind.STALE) {
+            return Correction.stale(d.idealPositionMs);
+        }
         return Correction.none();
     }
 
