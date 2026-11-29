@@ -108,6 +108,12 @@ public class PlaybackManager {
         this.exoPlayerEngine = new ExoPlayerEngine();
         // Initialize DSP audio processor
         this.dspAudioProcessor = new DspAudioProcessor();
+        // B1: warm native DSPark engine before first Media3 configure
+        try {
+            com.giga.tech1000.soundengine.SoundEngineHolder.configure(48000, 4096, 2);
+        } catch (Exception e) {
+            Log.w("PlaybackManager", "SoundEngine warm-up skipped: " + e.getMessage());
+        }
         initializeExoPlayer();
     }
 
