@@ -4,7 +4,7 @@ Production design for HeartBeatz party audio sync over Firebase + cloud media UR
 
 **Status:** Implementation in progress (replaces continuous position-chase as the ideal-position source of truth).
 
-**Related:** `TIME_ENGINE_ARCHITECTURE.md`, `TIME_ENGINE_ROADMAP.md`, `CLOUD_MEDIA.md`
+**Related:** `PLAYHEAD_AUTHORITY.md`, `TIME_ENGINE_ARCHITECTURE.md`, `TIME_ENGINE_ROADMAP.md`, `CLOUD_MEDIA.md`
 
 ---
 

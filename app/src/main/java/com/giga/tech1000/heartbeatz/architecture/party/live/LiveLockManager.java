@@ -321,6 +321,18 @@ public final class LiveLockManager implements LiveLockPeerLink.Callback {
         if (prev != null && prev == on) return;
         audioAuthoritativeLive.postValue(on);
         PartyLog.i("LiveLock", "audioAuthoritative=" + on);
+        // Playhead authority: Live Lock owns audible timeline when on
+        try {
+            if (on && partyId != null) {
+                com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
+                        .get().enterLiveLock(partyId);
+            } else {
+                com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
+                        .get().exitLiveLock();
+            }
+        } catch (Exception e) {
+            PartyLog.w("LiveLock", "playhead authority update failed", e);
+        }
     }
 
     @Override

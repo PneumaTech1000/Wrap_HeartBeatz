@@ -209,6 +209,8 @@ public final class PartyLiveBridge {
         if (venueCoordinator != null) {
             venueCoordinator.startHost(partyId);
         }
+        com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
+                .get().enterStandardParty(partyId, true);
         PartyLog.i("PartyLiveBridge", "Host bridge started party=" + partyId);
     }
 
@@ -258,6 +260,8 @@ public final class PartyLiveBridge {
         if (venueCoordinator != null) {
             venueCoordinator.observeGuest(partyId);
         }
+        com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
+                .get().enterStandardParty(partyId, false);
         PartyLog.i("PartyLiveBridge", "Guest bridge started party=" + partyId
                 + " playback=" + (playback != null)
                 + " hasCachedSync=" + (existing != null));
@@ -307,6 +311,8 @@ public final class PartyLiveBridge {
         latestSync.postValue(null);
         idealPositionLive.postValue(0L);
         syncQualityLive.postValue(PartySyncQuality.UNKNOWN);
+        com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
+                .get().clearParty();
     }
 
     public void attachPlaybackForGuest(@Nullable PlaybackStateRepository repo) {
