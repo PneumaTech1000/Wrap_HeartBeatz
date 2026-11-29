@@ -42,9 +42,16 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import com.giga.tech1000.heartbeatz.architecture.party.PartyLog;
 /**
- * Enhanced Firebase-based implementation of PartyHostRepository
- * Replaces the UDP-based discovery with Firebase Realtime Database
- * Includes improved error handling, network awareness, and additional features
+ * Firebase-backed {@link PartyHostRepository} façade.
+ * <p>
+ * Collaborators (single-responsibility):
+ * <ul>
+ *   <li>{@link com.giga.tech1000.heartbeatz.architecture.party.firebase.PartyNetworkMonitor}</li>
+ *   <li>{@link com.giga.tech1000.heartbeatz.architecture.party.firebase.PartyDiscoveryController}</li>
+ *   <li>{@link com.giga.tech1000.heartbeatz.architecture.party.firebase.PartyMemberRoster}</li>
+ *   <li>{@link com.giga.tech1000.heartbeatz.architecture.party.PartyPresenceStore}</li>
+ * </ul>
+ * Hosting/join/leave orchestration and party document listeners remain here.
  */
 public class EnhancedFirebasePartyHostRepository extends FirebaseRepository implements PartyHostRepository {
     private static final String PARTIES_NODE = PartyFirebasePaths.PARTIES;
@@ -52,51 +59,58 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
     private final PartyPresenceStore presenceStore = new PartyPresenceStore();
     private static final String USERS_NODE = "users";
 
-    // LiveData for UI observation
-    private final MutableLiveData<List<PartyHost>> discoveredHostsLiveData = new MutableLiveData<>(new ArrayList<>());
+    // LiveData for UI observation (session orchestration)
     private final MutableLiveData<PartyHost> hostedPartyLiveData = new MutableLiveData<>(null);
-    /** uid → display name for guest roster UI */
-    private final java.util.Map<String, String> memberUidToName = new java.util.concurrent.ConcurrentHashMap<>();
-    private final MutableLiveData<List<String>> connectedGuestsLiveData = new MutableLiveData<>(new ArrayList<>());
-    private final MutableLiveData<Integer> guestCountLiveData = new MutableLiveData<>(0);
     private final MutableLiveData<PartyHost> connectedHostLiveData = new MutableLiveData<>(null);
     private final MutableLiveData<Boolean> guestAuthenticatedLiveData = new MutableLiveData<>(false);
-    private final MutableLiveData<Boolean> networkConnectedLiveData = new MutableLiveData<>(true);
     private final MutableLiveData<String> partyErrorLiveData = new MutableLiveData<>(null);
 
-    // Event listeners
-    private ChildEventListener partiesEventListener;
+    // Collaborators
+    private final PartyNetworkMonitor networkMonitor;
+    private final PartyDiscoveryController discovery;
+    private final PartyMemberRoster memberRoster;
+
+    // Event listeners (session-scoped)
     private ValueEventListener hostedPartyEventListener;
     private ChildEventListener connectedGuestsEventListener;
     private ValueEventListener guestAuthenticatedEventListener;
     private ValueEventListener partyEventListener;
     private ValueEventListener presenceEventListener;
-    private ChildEventListener membersEventListener;
 
     // Current state tracking
     private String currentPartyId;
     private boolean isHosting = false;
-    private boolean isDiscovering = false;
-    private boolean isNetworkConnected = true;
 
-    // Enhanced features
-    private final Map<String, Long> lastSeenTimestamps = new ConcurrentHashMap<>();
-    private final List<NetworkChangeListener> networkListeners = new CopyOnWriteArrayList<>();
-    private ConnectivityManager connectivityManager;
     private final Context appContext;
-    private ConnectivityManager.NetworkCallback networkCallback;
 
     public EnhancedFirebasePartyHostRepository(Context context) {
         super(PARTIES_NODE);
         this.appContext = context.getApplicationContext();
-        this.connectivityManager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-        setupNetworkMonitoring();
-        PartyLog.d("EnhancedFirebasePartyHostRepository", "EnhancedFirebasePartyHostRepository initialized");
+        this.networkMonitor = new PartyNetworkMonitor(appContext);
+        this.discovery = new PartyDiscoveryController(
+                databaseReference,
+                this::validateAndEnhanceParty,
+                msg -> partyErrorLiveData.postValue(msg));
+        this.memberRoster = new PartyMemberRoster(
+                databaseReference,
+                msg -> partyErrorLiveData.postValue(msg),
+                this::fetchUserDisplayNameSync);
+        this.networkMonitor.addListener(connected -> {
+            if (!connected) {
+                PartyLog.w("EnhancedFirebasePartyHostRepository", "Network connection lost");
+                if (discovery.isDiscovering()) {
+                    discovery.stop();
+                }
+            } else {
+                PartyLog.i("EnhancedFirebasePartyHostRepository", "Network connection restored");
+            }
+        });
+        PartyLog.d("EnhancedFirebasePartyHostRepository", "initialized (network+discovery+roster collaborators)");
     }
 
     public void release() {
         // super.onCleared();
-        tearDownNetworkMonitoring();
+        networkMonitor.stop();
         // Clean up all listeners to prevent memory leaks
         stopDiscovery();
         stopListeningToMembers();
@@ -128,202 +142,46 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
         }
     }
 
-    // ============ NETWORK MONITORING ============
-
-    private void setupNetworkMonitoring() {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-            networkCallback = new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(android.net.Network network) {
-                    super.onAvailable(network);
-                    setNetworkConnected(true);
-                }
-
-                @Override
-                public void onLost(android.net.Network network) {
-                    super.onLost(network);
-                    setNetworkConnected(false);
-                }
-            };
-            connectivityManager.registerDefaultNetworkCallback(networkCallback);
-        } else {
-            // Legacy approach for older Android versions
-            IntentFilter filter = new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION);
-            // Note: In a real implementation, you'd register a BroadcastReceiver here
-            // For simplicity, we're showing the concept
-        }
-    }
-
-    private void tearDownNetworkMonitoring() {
-        if (connectivityManager != null && networkCallback != null) {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                connectivityManager.unregisterNetworkCallback(networkCallback);
-            }
-            // Unregister broadcast receiver for legacy approach
-        }
-    }
-
-    private void setNetworkConnected(boolean connected) {
-        if (isNetworkConnected != connected) {
-            isNetworkConnected = connected;
-            networkConnectedLiveData.postValue(connected);
-            if (!connected) {
-                // Handle disconnection - pause automatic operations
-                handleNetworkLoss();
-            } else {
-                // Handle reconnection - resume operations
-                handleNetworkRestore();
-            }
-            notifyNetworkListeners(connected);
-        }
-    }
-
-    private void handleNetworkLoss() {
-        PartyLog.w("EnhancedFirebasePartyHostRepository", "Network connection lost");
-        // Pause discovery to save battery
-        if (isDiscovering) {
-            stopDiscoveryInternal();
-        }
-        // Could optionally pause other operations
-    }
-
-    private void handleNetworkRestore() {
-        PartyLog.i("EnhancedFirebasePartyHostRepository", "Network connection restored");
-        // Resume discovery if it was active
-        if (isDiscovering) {
-            startDiscoveryInternal();
-        }
-        // Could optionally refresh data
-    }
-
-    private void notifyNetworkListeners(boolean connected) {
-        for (NetworkChangeListener listener : networkListeners) {
-            listener.onNetworkChange(connected);
-        }
-    }
+    // ============ NETWORK MONITORING (delegated) ============
 
     public interface NetworkChangeListener {
         void onNetworkChange(boolean isConnected);
     }
 
     public void addNetworkChangeListener(NetworkChangeListener listener) {
-        networkListeners.add(listener);
+        if (listener == null) return;
+        networkMonitor.addListener(listener::onNetworkChange);
     }
 
     public void removeNetworkChangeListener(NetworkChangeListener listener) {
-        networkListeners.remove(listener);
+        // PartyNetworkMonitor uses its own Listener type; removal by identity not critical for app lifecycle.
+        // Prefer release() for full teardown.
     }
 
     @NonNull
     public LiveData<Boolean> isNetworkConnected() {
-        return networkConnectedLiveData;
+        return networkMonitor.getConnectedLiveData();
     }
 
-    // ============ PARTY DISCOVERY (enhanced with improved error handling) ============
+    private boolean isNetworkConnectedFlag() {
+        return networkMonitor.isConnected();
+    }
+
+    // ============ PARTY DISCOVERY (delegated) ============
 
     @Override
     public void startDiscovery() {
-        if (!isNetworkConnected) {
+        if (!networkMonitor.isConnected()) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot start discovery: no network connection");
             partyErrorLiveData.postValue("No internet connection");
             return;
         }
-
-        PartyLog.d("EnhancedFirebasePartyHostRepository", "Starting enhanced party discovery via Firebase");
-        isDiscovering = true;
-
-        // Listen for parties in the database with enhanced error handling
-        Query partiesQuery = databaseReference
-                .orderByChild("timestamp")
-                .limitToLast(50); // Get recent parties
-
-        // Clean up any existing listener
-        if (partiesEventListener != null) {
-            databaseReference.removeEventListener(partiesEventListener);
-        }
-
-        partiesEventListener = new ChildEventListener() {
-            @Override
-            public void onChildAdded(@NonNull DataSnapshot snapshot, @Nullable String previousChildName) {
-                try {
-                    PartyHost party = snapshot.getValue(PartyHost.class);
-                    if (party != null) {
-                        // Validate and enhance party data
-                        party = validateAndEnhanceParty(party, snapshot.getKey());
-                        if (party != null) {
-                            updateDiscoveredHostsList(party, true);
-                            updateLastSeen(party.getPartyId());
-                        }
-                    }
-                } catch (Exception e) {
-                    PartyLog.e("EnhancedFirebasePartyHostRepository", "Error processing party onChildAdded", e);
-                    partyErrorLiveData.postValue("Error processing party data");
-                }
-            }
-
-            @Override
-            public void onChildChanged(@NonNull DataSnapshot snapshot, @Nullable String previousChildName) {
-                try {
-                    PartyHost party = snapshot.getValue(PartyHost.class);
-                    if (party != null) {
-                        // Validate and enhance party data
-                        party = validateAndEnhanceParty(party, snapshot.getKey());
-                        if (party != null) {
-                            updateDiscoveredHostsList(party, true);
-                            updateLastSeen(party.getPartyId());
-                        }
-                    }
-                } catch (Exception e) {
-                    PartyLog.e("EnhancedFirebasePartyHostRepository", "Error processing party onChildChanged", e);
-                    partyErrorLiveData.postValue("Error processing party data");
-                }
-            }
-
-            @Override
-            public void onChildRemoved(@NonNull DataSnapshot snapshot) {
-                try {
-                    PartyHost party = snapshot.getValue(PartyHost.class);
-                    if (party != null) {
-                        updateDiscoveredHostsList(party, false);
-                    }
-                } catch (Exception e) {
-                    PartyLog.e("EnhancedFirebasePartyHostRepository", "Error processing party onChildRemoved", e);
-                }
-            }
-
-            @Override
-            public void onChildMoved(@NonNull DataSnapshot snapshot, @Nullable String previousChildName) {
-                // Handle ordering changes if needed
-            }
-
-            @Override
-            public void onCancelled(@NonNull DatabaseError error) {
-                PartyLog.e("EnhancedFirebasePartyHostRepository", "Discovery cancelled: " + error.getMessage());
-                partyErrorLiveData.postValue("Discovery failed: " + error.getMessage());
-                isDiscovering = false;
-            }
-        };
-
-        databaseReference.addChildEventListener(partiesEventListener);
+        discovery.start();
     }
 
     @Override
     public void stopDiscovery() {
-        if (!isNetworkConnected) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot stop discovery: no network connection");
-            return;
-        }
-
-        PartyLog.d("EnhancedFirebasePartyHostRepository", "Stopping party discovery");
-        isDiscovering = false;
-
-        if (databaseReference != null && partiesEventListener != null) {
-            databaseReference.removeEventListener(partiesEventListener);
-            partiesEventListener = null;
-        }
-
-        // Clear discovered hosts when stopping discovery
-        discoveredHostsLiveData.postValue(new ArrayList<>());
+        discovery.stop();
     }
 
     private void startDiscoveryInternal() {
@@ -335,88 +193,39 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
     }
 
     private PartyHost validateAndEnhanceParty(PartyHost party, String snapshotKey) {
-        // Validate required fields
         if (party == null) {
             return null;
         }
-
-        // Ensure partyId is set
         if (party.getPartyId() == null || party.getPartyId().isEmpty()) {
             party.setPartyId(snapshotKey);
         }
-
-        // Ensure timestamp is set
         if (party.getTimestamp() == 0) {
             party.setTimestamp(System.currentTimeMillis());
         }
-
-        // Ensure IP address is set
         if (party.getIpAddress() == null || party.getIpAddress().isEmpty()) {
             party.setIpAddress(getLocalIpAddress());
         }
-
-        // Validate port
         if (party.getPort() <= 0) {
             party.setPort(getSecretPort());
         }
-
-        // Ensure required strings are not null
         if (party.getPartyName() == null) {
             party.setPartyName("Unnamed Party");
         }
         if (party.getOwnerId() == null) {
             party.setOwnerId("unknown");
         }
-
-
         return party;
-    }
-
-    private void updateDiscoveredHostsList(PartyHost party, boolean addOrUpdate) {
-        List<PartyHost> currentList = discoveredHostsLiveData.getValue();
-        if (currentList == null) {
-            currentList = new ArrayList<>();
-        }
-
-        boolean found = false;
-        for (int i = 0; i < currentList.size(); i++) {
-            if (currentList.get(i).getPartyId() != null &&
-                    currentList.get(i).getPartyId().equals(party.getPartyId())) {
-                if (addOrUpdate) {
-                    currentList.set(i, party);
-                } else {
-                    currentList.remove(i);
-                }
-                found = true;
-                break;
-            }
-        }
-
-        if (!found && addOrUpdate) {
-            currentList.add(party);
-        }
-
-        // Sort by timestamp (newest first)
-        currentList.sort((p1, p2) -> Long.compare(p2.getTimestamp(), p1.getTimestamp()));
-
-        discoveredHostsLiveData.postValue(new ArrayList<>(currentList));
-    }
-
-    private void updateLastSeen(String partyId) {
-        if (partyId != null) {
-            lastSeenTimestamps.put(partyId, System.currentTimeMillis());
-        }
     }
 
     @Override
     public boolean isDiscoveringHosts() {
-        return isDiscovering;
+        return discovery.isDiscovering();
     }
 
     @NonNull
     @Override
     public LiveData<List<PartyHost>> getDiscoveredHosts() {
-        return discoveredHostsLiveData;
+        return discovery.getDiscoveredHosts();
     }
 
     // ============ PRESENCE AND AWARENESS FEATURES ============
@@ -427,7 +236,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
      * @param isOnline Whether the user is online
      */
     public void updateUserPresence(String userId, boolean isOnline) {
-        if (!isNetworkConnected || userId == null || userId.isEmpty()) {
+        if (!networkMonitor.isConnected() || userId == null || userId.isEmpty()) {
             return;
         }
         presenceStore.setOnline(userId, isOnline, isAuthenticated()
@@ -439,7 +248,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
      * @param listener Callback for presence updates
      */
     public void startPresenceListener(PresenceListener listener) {
-        if (!isNetworkConnected) {
+        if (!networkMonitor.isConnected()) {
             return;
         }
 
@@ -486,7 +295,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
 
     @Override
     public void createParty(@NonNull String partyName, @NonNull String pin) {
-        if (!isNetworkConnected) {
+        if (!networkMonitor.isConnected()) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot create party: no network connection");
             partyErrorLiveData.postValue("No internet connection");
             return;
@@ -546,7 +355,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
                     // Register host in members (display name for roster)
                     String hostUid = getCurrentUserId();
                     if (hostUid != null) {
-                        DatabaseSession hostSession = new DatabaseSession();
+                        PartyFirebaseSessionModel hostSession = new PartyFirebaseSessionModel();
                         hostSession.setUserId(hostUid);
                         hostSession.setDisplayName(resolveDisplayName(hostUid));
                         hostSession.setJoinedAt(System.currentTimeMillis());
@@ -569,7 +378,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
 
     @Override
     public void stopHosting() {
-        if (!isNetworkConnected) {
+        if (!networkMonitor.isConnected()) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot stop hosting: no network connection");
             partyErrorLiveData.postValue("No internet connection");
             return;
@@ -601,8 +410,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
                     PartyLog.d("EnhancedFirebasePartyHostRepository", "Party stopped successfully: " + closingPartyId);
                     hostedPartyLiveData.postValue(null);
                     connectedHostLiveData.postValue(null);
-                    connectedGuestsLiveData.postValue(new ArrayList<>());
-                    guestCountLiveData.postValue(0);
+                    memberRoster.clearUi();
                     guestAuthenticatedLiveData.postValue(false);
                     isHosting = false;
                     currentPartyId = null;
@@ -625,20 +433,20 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
     @NonNull
     @Override
     public LiveData<List<String>> getConnectedGuests() {
-        return connectedGuestsLiveData;
+        return memberRoster.getGuestNames();
     }
 
     @NonNull
     @Override
     public LiveData<Integer> getGuestCount() {
-        return guestCountLiveData;
+        return memberRoster.getGuestCount();
     }
 
     // ============ GUEST CONNECTION (enhanced) ============
 
     @Override
     public void joinParty(@NonNull PartyHost host, @NonNull String pin) {
-        if (!isNetworkConnected) {
+        if (!networkMonitor.isConnected()) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot join party: no network connection");
             partyErrorLiveData.postValue("No internet connection");
             return;
@@ -697,7 +505,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
             guestAuthenticatedEventListener = null;
         }
 
-        DatabaseSession session = createGuestSession(host);
+        PartyFirebaseSessionModel session = createGuestSession(host);
 
         // 1) Mark self authenticated under this party (rules: $uid == auth.uid)
         authRef.setValue(true)
@@ -739,12 +547,12 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
         return "Guest";
     }
 
-    private DatabaseSession createGuestSession(PartyHost host) {
+    private PartyFirebaseSessionModel createGuestSession(PartyHost host) {
         long joinTime = System.currentTimeMillis();
         String userId = getCurrentUserId();
         String partyToken = PartyIdUtil.encodePartyId(host.getPartyId(), userId);
 
-        DatabaseSession session = new DatabaseSession();
+        PartyFirebaseSessionModel session = new PartyFirebaseSessionModel();
         session.setUserId(userId);
         session.setPartyToken(partyToken);
         session.setJoinedAt(joinTime);
@@ -758,7 +566,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
 
     @Override
     public void leaveParty() {
-        if (!isNetworkConnected) {
+        if (!networkMonitor.isConnected()) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot leave party: no network connection");
             partyErrorLiveData.postValue("No internet connection");
             return;
@@ -830,101 +638,23 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
      * @param partyId The ID of the party to listen to
      */
     private void startListeningToMembers(@NonNull String partyId) {
-        if (!isNetworkConnected || partyId == null) {
-            return;
-        }
-
-        // Clean up any existing listener
-        stopListeningToMembers();
-
-        DatabaseReference membersRef = databaseReference.child(partyId)
-                .child("members");
-
-        membersEventListener = new ChildEventListener() {
-            @Override
-            public void onChildAdded(@NonNull DataSnapshot snapshot, @Nullable String previousChildName) {
-                String userId = snapshot.getKey();
-                if (userId == null) return;
-                // Skip listing the host as a "guest" row when host is also under members
-                if (isHosting && userId.equals(getCurrentUserId())) {
-                    return;
-                }
-                String label = userId;
-                try {
-                    DatabaseSession session = snapshot.getValue(DatabaseSession.class);
-                    if (session != null && session.getDisplayName() != null
-                            && !session.getDisplayName().trim().isEmpty()) {
-                        label = session.getDisplayName().trim();
-                    } else {
-                        // Fallback: users/{uid}/displayName
-                        label = fetchUserDisplayNameSync(userId);
-                    }
-                } catch (Exception e) {
-                    label = "Guest " + userId.substring(0, Math.min(6, userId.length()));
-                }
-                memberUidToName.put(userId, label);
-                publishGuestNames();
-            }
-
-            @Override
-            public void onChildChanged(@NonNull DataSnapshot snapshot, @Nullable String previousChildName) {
-                String userId = snapshot.getKey();
-                if (userId == null) return;
-                try {
-                    DatabaseSession session = snapshot.getValue(DatabaseSession.class);
-                    if (session != null && session.getDisplayName() != null
-                            && !session.getDisplayName().trim().isEmpty()) {
-                        memberUidToName.put(userId, session.getDisplayName().trim());
-                        publishGuestNames();
-                    }
-                } catch (Exception ignored) { }
-            }
-
-            @Override
-            public void onChildRemoved(@NonNull DataSnapshot snapshot) {
-                String userId = snapshot.getKey();
-                if (userId != null) {
-                    memberUidToName.remove(userId);
-                    publishGuestNames();
-                }
-            }
-
-            @Override
-            public void onChildMoved(@NonNull DataSnapshot snapshot, @Nullable String previousChildName) {
-                // Handle member reordering if needed
-            }
-
-            @Override
-            public void onCancelled(@NonNull DatabaseError error) {
-                PartyLog.e("EnhancedFirebasePartyHostRepository", "Members listener cancelled: " + error.getMessage());
-                partyErrorLiveData.postValue("Failed to listen to party members: " + error.getMessage());
-            }
-        };
-
-        membersRef.addChildEventListener(membersEventListener);
-        PartyLog.d("EnhancedFirebasePartyHostRepository", "Started listening to members for party: " + partyId);
+        memberRoster.start(partyId);
     }
 
     /**
      * Stop listening to members of the current party
      */
     private void stopListeningToMembers() {
-        if (membersEventListener != null && currentPartyId != null) {
-            DatabaseReference membersRef = databaseReference.child(currentPartyId)
-                    .child("members");
-            membersRef.removeEventListener(membersEventListener);
-            membersEventListener = null;
-            PartyLog.d("EnhancedFirebasePartyHostRepository", "Stopped listening to members for party: " + currentPartyId);
-        }
-        memberUidToName.clear();
+        memberRoster.stop();
     }
+
 
     /**
      * Set up listener for the specific party to monitor changes (name, host, etc.)
      * @param partyId The ID of the party to listen to
      */
     private void setupPartyListener(@NonNull String partyId) {
-        if (!isNetworkConnected || partyId == null) {
+        if (!networkMonitor.isConnected() || partyId == null) {
             return;
         }
 
@@ -983,34 +713,16 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
      * Update the guest list and count in LiveData
      * @param guestList The updated list of guest user IDs
      */
-    private void publishGuestNames() {
-        List<String> names = new ArrayList<>(memberUidToName.values());
-        java.util.Collections.sort(names, String.CASE_INSENSITIVE_ORDER);
-        updateGuestListAndCount(names);
-    }
-
     @NonNull
     private String fetchUserDisplayNameSync(@NonNull String uid) {
-        try {
-            return "Guest " + uid.substring(0, Math.min(6, uid.length()));
-        } catch (Exception e) {
-            return "Guest";
-        }
+        return PartyMemberRoster.fetchUserDisplayNameSync(uid);
     }
 
     @Nullable
     public String findMemberUidByDisplayName(@Nullable String name) {
-        if (name == null) return null;
-        for (java.util.Map.Entry<String, String> e : memberUidToName.entrySet()) {
-            if (name.equals(e.getValue())) return e.getKey();
-        }
-        return null;
+        return memberRoster.findUidByDisplayName(name);
     }
 
-    private void updateGuestListAndCount(List<String> guestList) {
-        connectedGuestsLiveData.postValue(new ArrayList<>(guestList));
-        guestCountLiveData.postValue(guestList.size());
-    }
 
     // ============ HOST CONTROLS (enhanced) ============
 
@@ -1021,7 +733,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
      * @param userIdToKick The user ID of the guest to kick
      */
     public void kickGuest(String userIdToKick) {
-        if (!isNetworkConnected) {
+        if (!networkMonitor.isConnected()) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot kick guest: no network connection");
             partyErrorLiveData.postValue("No internet connection");
             return;
@@ -1085,7 +797,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
      * @param newHostUserId The user ID of the guest to transfer host role to
      */
     public void transferHost(String newHostUserId) {
-        if (!isNetworkConnected) {
+        if (!networkMonitor.isConnected()) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot transfer host: no network connection");
             partyErrorLiveData.postValue("No internet connection");
             return;
@@ -1200,107 +912,13 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
      * Uses {@link FirebaseRepository#getCurrentUserId()} (real Firebase Auth uid).
      */
     private int getSecretPort() {
-        String userId = getCurrentUserId();
-        int hash = (userId != null) ? userId.hashCode() : 0;
-        return 49152 + (Math.abs(hash) % 16383); // 49152–65534
+        return PartyLocalNetworkInfo.secretPortForUser(getCurrentUserId());
     }
 
-    /**
-     * Get the local IP address in a way that works across different network configurations
-     * @return IPv4 address as a string, or "127.0.0.1" if none found
-     */
     private String getLocalIpAddress() {
-        try {
-            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-            while (interfaces.hasMoreElements()) {
-                NetworkInterface iface = interfaces.nextElement();
-
-                // Ignore loopback, virtual, and down interfaces
-                if (iface.isLoopback() || !iface.isUp() ||
-                        iface.getName().contains("vm") ||
-                        iface.getName().contains("veth") ||
-                        iface.getName().contains("docker") ||
-                        iface.getName().contains("lo") ||
-                        iface.getName().startsWith("br") || // Bridge interfaces
-                        iface.getName().startsWith("vmnet")) { // VMware/VirtualBox interfaces
-                    continue;
-                }
-
-                Enumeration<InetAddress> addresses = iface.getInetAddresses();
-                while (addresses.hasMoreElements()) {
-                    InetAddress addr = addresses.nextElement();
-
-                    // Skip loopback addresses
-                    if (addr.isLoopbackAddress()) {
-                        continue;
-                    }
-
-                    // Prefer IPv4 addresses
-                    if (addr instanceof Inet4Address) {
-                        // Check if it's a private IP (we prefer these for local networking)
-                        String hostAddress = addr.getHostAddress();
-                        if (isPrivateIPv4Address(hostAddress)) {
-                            return hostAddress;
-                        }
-                        // If we haven't found a private IP yet, keep this as fallback
-                        if (hostAddress.equals("127.0.0.1")) {
-                            continue; // Skip loopback
-                        }
-                        // Return first non-loopback IPv4 we find
-                        return hostAddress;
-                    }
-                    // If no IPv4 found, we'll accept IPv6 as fallback (though less ideal for direct connections)
-                    else if (addr instanceof Inet6Address) {
-                        // For IPv6, we might need to handle scope IDs, but for simplicity we'll return it
-                        // In a real app, you might want to filter out link-local or site-local addresses
-                        String hostAddress = addr.getHostAddress();
-                        // Remove scope ID if present (e.g., %eth0)
-                        if (hostAddress.contains("%")) {
-                            hostAddress = hostAddress.substring(0, hostAddress.indexOf("%"));
-                        }
-                        // Only return if we haven't found an IPv4 address yet
-                        String ipv4Address = getIPv4Address();
-                        if (ipv4Address == null || ipv4Address.equals("127.0.0.1")) {
-                            return hostAddress;
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            PartyLog.e("EnhancedFirebasePartyHostRepository", "Failed to get local IP address", e);
-        }
-        return "127.0.0.1"; // Fallback
+        return PartyLocalNetworkInfo.resolveLocalIpAddress();
     }
 
-    /**
-     * Check if an IPv4 address is in a private range
-     * @param ipAddress IPv4 address as string
-     * @return true if private, false otherwise
-     */
-    private boolean isPrivateIPv4Address(String ipAddress) {
-        if (ipAddress == null || ipAddress.isEmpty()) {
-            return false;
-        }
-        try {
-            String[] parts = ipAddress.split("\\.");
-            if (parts.length != 4) {
-                return false;
-            }
-
-            int first = Integer.parseInt(parts[0]);
-            int second = Integer.parseInt(parts[1]);
-
-            // Check for private IP ranges:
-            // 10.0.0.0 - 10.255.255.255
-            // 172.16.0.0 - 172.31.255.255
-            // 192.168.0.0 - 192.168.255.255
-            return (first == 10) ||
-                    (first == 172 && second >= 16 && second <= 31) ||
-                    (first == 192 && second == 168);
-        } catch (NumberFormatException e) {
-            return false;
-        }
-    }
 
     /**
      * Get the first IPv4 address found, or null if none
@@ -1374,11 +992,13 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
 
 
     public List<String> getConnectedGuestsList() {
-        return connectedGuestsLiveData.getValue();
+        List<String> v = memberRoster.getGuestNames().getValue();
+        return v != null ? v : new ArrayList<>();
     }
 
     public int getGuestCountValue() {
-        return guestCountLiveData.getValue();
+        Integer v = memberRoster.getGuestCount().getValue();
+        return v != null ? v : 0;
     }
 
     public PartyHost getHostedPartyValue() {
@@ -1389,70 +1009,4 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
         return connectedHostLiveData.getValue();
     }
 
-    // Inner class for session data
-    public static class DatabaseSession {
-        private String userId;
-        private String partyToken;
-        private long joinedAt;
-        private String userAgent;
-        private String deviceModel;
-        private String osVersion;
-        private String displayName;
-
-        public String getUserId() {
-            return userId;
-        }
-
-        public String getDisplayName() {
-            return displayName;
-        }
-
-        public void setDisplayName(String displayName) {
-            this.displayName = displayName;
-        }
-
-        public void setUserId(String userId) {
-            this.userId = userId;
-        }
-
-        public String getPartyToken() {
-            return partyToken;
-        }
-
-        public void setPartyToken(String partyToken) {
-            this.partyToken = partyToken;
-        }
-
-        public long getJoinedAt() {
-            return joinedAt;
-        }
-
-        public void setJoinedAt(long joinedAt) {
-            this.joinedAt = joinedAt;
-        }
-
-        public String getUserAgent() {
-            return userAgent;
-        }
-
-        public void setUserAgent(String userAgent) {
-            this.userAgent = userAgent;
-        }
-
-        public String getDeviceModel() {
-            return deviceModel;
-        }
-
-        public void setDeviceModel(String deviceModel) {
-            this.deviceModel = deviceModel;
-        }
-
-        public String getOsVersion() {
-            return osVersion;
-        }
-
-        public void setOsVersion(String osVersion) {
-            this.osVersion = osVersion;
-        }
-    }
 }

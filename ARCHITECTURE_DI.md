@@ -31,3 +31,20 @@ c.playbackRepositoryOrNull();
 
 - `SongRepository.getInstance()` in media_player module (phase 2)
 - ViewHolders still reach UIThread via container (prefer PlaybackStateRepository LiveData later)
+
+
+## Party firebase collaborators (backend weak-spot #1)
+
+`EnhancedFirebasePartyHostRepository` is a **façade** implementing `PartyHostRepository`.
+Work is split under `architecture.party.firebase`:
+
+| Type | Responsibility |
+|------|----------------|
+| `PartyNetworkMonitor` | ConnectivityManager callbacks + LiveData |
+| `PartyDiscoveryController` | `/parties` child listener + discovered list |
+| `PartyMemberRoster` | `/members` listener + display-name roster |
+| `PartyLocalNetworkInfo` | Local IP + secret port helpers |
+| `PartyFirebaseSessionModel` | RTDB session DTO for members |
+| `PartyPresenceStore` | `/presence` writes (existing) |
+
+Hosting, join/leave, kick, transfer-host, and party document ValueEventListener stay on the façade until a further host-session extract.
