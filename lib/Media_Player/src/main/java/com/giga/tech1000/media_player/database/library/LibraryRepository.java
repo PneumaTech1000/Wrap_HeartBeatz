@@ -832,19 +832,31 @@ public class LibraryRepository {
 
     public static List<Folder> extractFolders(List<Song> songs) {
         Map<Long, Folder> map = new HashMap<>();
+        if (songs == null) return new ArrayList<>();
 
         for (Song s : songs) {
-            if (s.folderId == 0 || s.folder == null) continue;
+            if (s == null) continue;
+            String path = s.folder;
+            if (path == null || path.isEmpty()) {
+                path = com.giga.tech1000.media_player.scanners.LibraryScanner.UNKNOWN_FOLDER_PATH;
+            }
+            long key = path.hashCode();
 
-            Folder folder = map.get(s.folderId);
+            Folder folder = map.get(key);
             if (folder == null) {
-                String name = s.folder.lastIndexOf('/') >= 0
-                        ? s.folder.substring(s.folder.lastIndexOf('/') + 1)
-                        : s.folder;
-                folder = new Folder(name, s.folder);
-                folder.setId(s.folderId);
+                String name;
+                if (com.giga.tech1000.media_player.scanners.LibraryScanner.UNKNOWN_FOLDER_PATH.equals(path)) {
+                    name = "Unknown location";
+                } else {
+                    int slash = path.lastIndexOf('/');
+                    name = slash >= 0 && slash < path.length() - 1
+                            ? path.substring(slash + 1)
+                            : path;
+                }
+                folder = new Folder(name, path);
+                folder.setId(key);
                 folder.setSongCount(1);
-                map.put(s.folderId, folder);
+                map.put(key, folder);
             } else {
                 folder.setSongCount(folder.getSongCount() + 1);
             }

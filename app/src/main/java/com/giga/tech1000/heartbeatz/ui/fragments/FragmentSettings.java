@@ -232,6 +232,23 @@ public class FragmentSettings extends Fragment {
                         .commitAllowingStateLoss();
             });
         }
+
+        // P1: ignore short clips — applied in MediaStore SQL on next scan
+        MaterialSwitch ignoreShort = view.findViewById(R.id.switch_ignore_short);
+        if (ignoreShort != null) {
+            com.giga.tech1000.media_player.scanners.LibraryScanPrefs scanPrefs =
+                    new com.giga.tech1000.media_player.scanners.LibraryScanPrefs(requireContext());
+            ignoreShort.setChecked(scanPrefs.isIgnoreShortEnabled());
+            ignoreShort.setOnCheckedChangeListener((button, checked) -> {
+                scanPrefs.setIgnoreShortEnabled(checked);
+                Toast.makeText(
+                        requireContext(),
+                        checked
+                                ? "Short audio (<30s) will be skipped on next rescan"
+                                : "Short audio included on next rescan",
+                        Toast.LENGTH_SHORT).show();
+            });
+        }
     }
 
     private void bindTheme(View view) {

@@ -41,7 +41,10 @@ public class LibraryScanner {
     private final Context context;
     private final ContentResolver resolver;
 
+    private static final String TAG = "LibraryScanner";
     private static final String UNKNOWN = "<Unknown>";
+    /** Synthetic path for tracks with no DATA / RELATIVE_PATH (scoped storage). */
+    public static final String UNKNOWN_FOLDER_PATH = "/<unknown>";
     private static final Uri ALBUM_ART_URI = Uri.parse("content://media/external/audio/albumart");
 
     public LibraryScanner(Context context) {
@@ -49,34 +52,40 @@ public class LibraryScanner {
         this.resolver = this.context.getContentResolver();
     }
 
+    /**
+     * Group songs by resolved folder path (Song.folder), including a synthetic
+     * bucket for tracks with no filesystem path (common on Q+ when DATA is null).
+     */
     @NonNull
     public static List<Folder> groupByFolder(List<Song> songs) {
         Map<String, Folder> folderMap = new HashMap<>();
+        if (songs == null) return new ArrayList<>();
 
         for (Song song : songs) {
-            String data = song.getData(); // full file path of the song
-            if (TextUtils.isEmpty(data)) continue;
+            if (song == null) continue;
+            String folderPath = song.getFolder();
+            if (TextUtils.isEmpty(folderPath)) {
+                folderPath = UNKNOWN_FOLDER_PATH;
+            }
+            String folderName;
+            if (UNKNOWN_FOLDER_PATH.equals(folderPath) || UNKNOWN.equals(folderPath)) {
+                folderName = "Unknown location";
+                folderPath = UNKNOWN_FOLDER_PATH;
+            } else {
+                int slash = folderPath.lastIndexOf('/');
+                folderName = slash >= 0 && slash < folderPath.length() - 1
+                        ? folderPath.substring(slash + 1)
+                        : folderPath;
+                if (TextUtils.isEmpty(folderName)) folderName = folderPath;
+            }
 
-            // get folder path
-            int idx = data.lastIndexOf('/');
-            if (idx <= 0) continue;
-            String folderPath = data.substring(0, idx);
-
-            // get folder name
-            String folderName = folderPath.substring(folderPath.lastIndexOf('/') + 1);
-
-            // add or update folder
-            if (folderMap.containsKey(folderPath)) {
-                Folder folder = folderMap.get(folderPath);
-                if (folder == null) continue;
+            Folder folder = folderMap.get(folderPath);
+            if (folder != null) {
                 folder.setSongCount(folder.getSongCount() + 1);
             } else {
-                Folder folder = new Folder(folderName, folderPath);
-                folderMap.put(folderPath, folder);
+                folderMap.put(folderPath, new Folder(folderName, folderPath));
             }
         }
-
-        // convert map to list
         return new ArrayList<>(folderMap.values());
     }
 
@@ -97,21 +106,24 @@ public class LibraryScanner {
      */
     @NonNull
     public List<Song> scanSongs() {
-        return scanSongs(-1, 0);
+        return scanSongs(-1, 0, resolveMinDurationMs());
+    }
+
+    @NonNull
+    public List<Song> scanSongs(long lastGeneration, long lastScanTime) {
+        return scanSongs(lastGeneration, lastScanTime, resolveMinDurationMs());
     }
 
     /**
-     * Scans songs from MediaStore with optional incremental filters.
-     *
-     * @param lastGeneration The last known MediaStore generation (API 30+).
-     * @param lastScanTime   The last known scan timestamp (seconds).
+     * @param minDurationMs exclude tracks shorter than this (0 = no filter). Applied in SQL.
      */
     @NonNull
-    public List<Song> scanSongs(long lastGeneration, long lastScanTime) {
-        List<Song> list = new ArrayList<>();
+    public List<Song> scanSongs(long lastGeneration, long lastScanTime, int minDurationMs) {
         Uri collection = getAudioCollection();
+        String selection = buildSongSelection(lastScanTime, minDurationMs);
 
-        String[] projection = {
+        // Core columns always requested; optional columns may break OEM queries.
+        String[] coreProjection = {
                 MediaStore.Audio.Media._ID,
                 MediaStore.Audio.Media.TITLE,
                 MediaStore.Audio.Media.ARTIST,
@@ -120,46 +132,34 @@ public class LibraryScanner {
                 MediaStore.Audio.Media.ALBUM_ID,
                 MediaStore.Audio.Media.DURATION,
                 MediaStore.Audio.Media.MIME_TYPE,
-                MediaStore.Audio.Media.DATA,
                 MediaStore.Audio.Media.DATE_ADDED,
                 MediaStore.Audio.Media.DATE_MODIFIED,
                 MediaStore.Audio.Media.DISPLAY_NAME,
-                MediaStore.Audio.Media.SIZE,
-                MediaStore.Audio.Media.TRACK,
-                // album_artist is widely available; use string for older API safety
-                "album_artist"
+                MediaStore.Audio.Media.SIZE
         };
-
-        StringBuilder selectionBuilder = new StringBuilder();
-        selectionBuilder.append(MediaStore.Audio.Media.IS_MUSIC).append(" != 0");
-
-        // Production-grade filtering: Exclude pending and trashed items to avoid "ghost" entries
+        List<String> fullList = new ArrayList<>();
+        for (String c : coreProjection) fullList.add(c);
+        fullList.add(MediaStore.Audio.Media.DATA);
+        fullList.add(MediaStore.Audio.Media.TRACK);
+        fullList.add("album_artist");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            selectionBuilder.append(" AND ").append(MediaStore.Audio.Media.IS_PENDING).append(" = 0");
+            fullList.add(MediaStore.Audio.Media.RELATIVE_PATH);
+            fullList.add(MediaStore.Audio.Media.VOLUME_NAME);
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            selectionBuilder.append(" AND is_trashed = 0");
-        }
+        String[] fullProjection = fullList.toArray(new String[0]);
 
-        if (lastScanTime > 0) {
-            selectionBuilder.append(" AND ").append(MediaStore.Audio.Media.DATE_MODIFIED).append(" > ").append(lastScanTime);
+        Cursor cursor = querySongs(collection, fullProjection, selection, lastGeneration);
+        if (cursor == null) {
+            Log.w(TAG, "full projection query returned null — retrying core columns only");
+            cursor = querySongs(collection, coreProjection, selection, lastGeneration);
         }
-
-        Bundle queryArgs = null;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && lastGeneration >= 0) {
-            queryArgs = new Bundle();
-            queryArgs.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selectionBuilder.toString());
-            queryArgs.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, MediaStore.Audio.Media.DATE_ADDED + " DESC");
-            queryArgs.putLong("android.provider.extra.GENERATION", lastGeneration);
+        if (cursor == null) {
+            Log.e(TAG, "MediaStore song query failed (null cursor)");
+            return new ArrayList<>();
         }
 
-        String selection = queryArgs == null ? selectionBuilder.toString() : null;
-        String sortOrder = queryArgs == null ? MediaStore.Audio.Media.DATE_ADDED + " DESC" : null;
-
-        try (Cursor cursor = resolver.query(collection, projection, queryArgs, null)) {
-            
-            if (cursor == null) return list;
-            
+        List<Song> list = new ArrayList<>();
+        try {
             int idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID);
             int albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID);
             int titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE);
@@ -168,12 +168,15 @@ public class LibraryScanner {
             int albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM);
             int durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION);
             int mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE);
-            int dataCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA);
             int dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED);
             int displayCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME);
             int sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE);
+            int dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
             int trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK);
             int albumArtistCol = cursor.getColumnIndex("album_artist");
+            int relativeCol = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH);
+            int volumeCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? cursor.getColumnIndex(MediaStore.Audio.Media.VOLUME_NAME) : -1;
 
             while (cursor.moveToNext()) {
                 long id = cursor.getLong(idCol);
@@ -183,25 +186,27 @@ public class LibraryScanner {
                 String album = safe(cursor.getString(albumCol), UNKNOWN);
                 long duration = cursor.getLong(durCol);
                 String mime = safe(cursor.getString(mimeCol), "audio/*");
-                String data = cursor.getString(dataCol);
+                String data = dataCol >= 0 ? cursor.getString(dataCol) : null;
                 String displayName = safe(cursor.getString(displayCol), title);
                 long dateAdded = cursor.getLong(dateCol);
                 long albumId = cursor.getLong(albumIdCol);
                 long size = cursor.getLong(sizeCol);
+                String relativePath = relativeCol >= 0 ? cursor.getString(relativeCol) : null;
+                String volumeName = volumeCol >= 0 ? cursor.getString(volumeCol) : null;
 
                 Uri albumArtUri = getAlbumArtUri(albumId);
                 Uri uri = ContentUris.withAppendedId(collection, id);
 
-                String folder = extractFolderName(data);
-                long folderId = folder.hashCode();
+                String folderPath = resolveFolderPath(data, relativePath, volumeName);
+                long folderId = folderPath.hashCode();
 
-                Song s = new Song(id, title, displayName, artist, artistId, album, albumId, 
-                        duration, mime, uri, data, albumArtUri, folder, folderId, dateAdded, size);
+                Song s = new Song(id, title, displayName, artist, artistId, album, albumId,
+                        duration, mime, uri, data, albumArtUri, folderPath, folderId, dateAdded, size);
 
                 int rawTrack = trackCol >= 0 ? cursor.getInt(trackCol) : 0;
                 if (rawTrack < 0) rawTrack = 0;
                 s.setTrackNumber(rawTrack);
-                // MediaStore often encodes disc in high digits of TRACK; expose disc explicitly
+                // MediaStore convention: TRACK = disc * 1000 + track
                 if (rawTrack >= 1000) {
                     s.setDiscNumber(rawTrack / 1000);
                 } else {
@@ -215,9 +220,104 @@ public class LibraryScanner {
                 }
                 list.add(s);
             }
+        } finally {
+            cursor.close();
         }
-        
+        Log.i(TAG, "scanSongs count=" + list.size()
+                + " minDur=" + minDurationMs
+                + " gen=" + lastGeneration
+                + " since=" + lastScanTime);
         return list;
+    }
+
+    private int resolveMinDurationMs() {
+        try {
+            return new LibraryScanPrefs(context).effectiveMinDurationMs();
+        } catch (Exception e) {
+            return LibraryScanPrefs.DEFAULT_MIN_DURATION_MS;
+        }
+    }
+
+    @NonNull
+    private String buildSongSelection(long lastScanTime, int minDurationMs) {
+        StringBuilder selectionBuilder = new StringBuilder();
+        selectionBuilder.append(MediaStore.Audio.Media.IS_MUSIC).append(" != 0");
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            selectionBuilder.append(" AND ").append(MediaStore.Audio.Media.IS_PENDING).append(" = 0");
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            selectionBuilder.append(" AND is_trashed = 0");
+        }
+        if (minDurationMs > 0) {
+            selectionBuilder.append(" AND ").append(MediaStore.Audio.Media.DURATION)
+                    .append(" >= ").append(minDurationMs);
+        }
+        if (lastScanTime > 0) {
+            selectionBuilder.append(" AND ").append(MediaStore.Audio.Media.DATE_MODIFIED)
+                    .append(" > ").append(lastScanTime);
+        }
+        return selectionBuilder.toString();
+    }
+
+    @Nullable
+    private Cursor querySongs(
+            @NonNull Uri collection,
+            @NonNull String[] projection,
+            @NonNull String selection,
+            long lastGeneration) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && lastGeneration >= 0) {
+                Bundle queryArgs = new Bundle();
+                queryArgs.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection);
+                queryArgs.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER,
+                        MediaStore.Audio.Media.DATE_ADDED + " DESC");
+                queryArgs.putLong("android.provider.extra.GENERATION", lastGeneration);
+                return resolver.query(collection, projection, queryArgs, null);
+            }
+            return resolver.query(
+                    collection,
+                    projection,
+                    selection,
+                    null,
+                    MediaStore.Audio.Media.DATE_ADDED + " DESC");
+        } catch (Exception e) {
+            Log.w(TAG, "querySongs failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Prefer RELATIVE_PATH (+ volume) on Q+; fall back to DATA parent; else synthetic path.
+     */
+    @NonNull
+    private String resolveFolderPath(
+            @Nullable String dataPath,
+            @Nullable String relativePath,
+            @Nullable String volumeName) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                && relativePath != null && !relativePath.trim().isEmpty()) {
+            String rel = relativePath.trim();
+            // RELATIVE_PATH is typically "Music/Album/" — normalize trailing slash
+            while (rel.endsWith("/")) {
+                rel = rel.substring(0, rel.length() - 1);
+            }
+            if (!rel.isEmpty()) {
+                if (volumeName != null && !volumeName.isEmpty()
+                        && !MediaStore.VOLUME_EXTERNAL_PRIMARY.equals(volumeName)
+                        && !"external_primary".equals(volumeName)) {
+                    return volumeName + ":" + rel;
+                }
+                return rel.startsWith("/") ? rel : "/" + rel;
+            }
+        }
+        if (!TextUtils.isEmpty(dataPath)) {
+            int idx = dataPath.lastIndexOf('/');
+            if (idx > 0) {
+                return dataPath.substring(0, idx);
+            }
+        }
+        return UNKNOWN_FOLDER_PATH;
     }
 
     /**
@@ -429,18 +529,9 @@ public class LibraryScanner {
         Set<Long> ids = new java.util.HashSet<>();
         Uri collection = getAudioCollection();
         String[] projection = { MediaStore.Audio.Media._ID };
+        String selection = buildSongSelection(0, resolveMinDurationMs());
 
-        StringBuilder selectionBuilder = new StringBuilder();
-        selectionBuilder.append(MediaStore.Audio.Media.IS_MUSIC).append(" != 0");
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            selectionBuilder.append(" AND ").append(MediaStore.Audio.Media.IS_PENDING).append(" = 0");
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            selectionBuilder.append(" AND is_trashed = 0");
-        }
-
-        try (Cursor cursor = resolver.query(collection, projection, selectionBuilder.toString(), null, null)) {
+        try (Cursor cursor = resolver.query(collection, projection, selection, null, null)) {
             if (cursor != null) {
                 int idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID);
                 while (cursor.moveToNext()) {
@@ -448,7 +539,7 @@ public class LibraryScanner {
                 }
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            Log.w(TAG, "scanSongIds failed", e);
         }
         return ids;
     }
@@ -461,7 +552,9 @@ public class LibraryScanner {
         }
     }
 
+    @Nullable
     private Uri getAlbumArtUri(long albumId) {
+        if (albumId <= 0) return null;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId);
         }
@@ -490,13 +583,6 @@ public class LibraryScanner {
             }
         }
         return null;
-    }
-
-    private String extractFolderName(String dataPath) {
-        if (TextUtils.isEmpty(dataPath)) return UNKNOWN;
-        int idx = dataPath.lastIndexOf('/');
-        if (idx > 0) return dataPath.substring(0, idx);
-        return UNKNOWN;
     }
 
     private String safe(String value, String fallback) {
