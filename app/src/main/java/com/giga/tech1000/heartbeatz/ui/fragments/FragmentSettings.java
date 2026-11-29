@@ -215,7 +215,7 @@ public class FragmentSettings extends Fragment {
             });
             Integer cached = null;
             try {
-                var map = com.giga.tech1000.media_player.repository.SongRepository.getInstance().getCachedSongs();
+                var map = HeartBeatzApp.container(requireContext()).libraryCatalog().getCachedSongs();
                 if (map != null) stats.setText(map.size() + " local tracks indexed");
             } catch (Exception ignored) {}
         } catch (Exception e) {

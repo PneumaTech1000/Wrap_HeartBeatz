@@ -278,7 +278,7 @@ public class FragmentBottomSheetPartyChat extends Fragment {
 
     private void loadLibraryIntoPicker() {
         try {
-            SongRepository.getInstance().getSongs().observe(getViewLifecycleOwner(), tree -> {
+            HeartBeatzApp.container(requireContext()).libraryCatalog().getSongs().observe(getViewLifecycleOwner(), tree -> {
                 List<Song> songs = new ArrayList<>();
                 if (tree != null) songs.addAll(tree.values());
                 if (pickerAdapter != null) pickerAdapter.submit(songs);

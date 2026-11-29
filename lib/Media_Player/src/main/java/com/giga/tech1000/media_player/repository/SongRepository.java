@@ -1,44 +1,102 @@
 package com.giga.tech1000.media_player.repository;
 
-import android.content.Context;
+import android.util.Log;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 
 import com.giga.tech1000.media_player.models.Song;
-import com.giga.tech1000.media_player.scanners.LibraryScanner;
 
 import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-
-import android.util.Log;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Singleton repository to hold the global list of songs.
- * This ensures a single source of truth for the entire application.
+ * In-memory {@link LibraryCatalog} implementation.
+ * <p>
+ * <b>Composition:</b> create via {@link #create()}, install once from
+ * {@code AppContainer} with {@link #install(SongRepository)}. Media_Player
+ * call sites may still use {@link #getInstance()} which returns the installed
+ * process instance (never a second hidden catalog).
  */
-public class SongRepository {
+public final class SongRepository implements LibraryCatalog {
+
+    public static final String TAG = "SongRepository";
 
     private static volatile SongRepository INSTANCE;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private static final AtomicBoolean INSTALLED_FROM_APP = new AtomicBoolean(false);
 
-    // The single source of truth for all songs, keyed by their ID.
-    private final MutableLiveData<TreeMap<Integer, Song>> allSongs;
-    public static final String TAG = "SongRepository";
-    private SongRepository() {
-        allSongs = new MutableLiveData<>();
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "SongRepository");
+        t.setDaemon(true);
+        return t;
+    });
+    private final MutableLiveData<TreeMap<Integer, Song>> allSongs = new MutableLiveData<>();
+
+    private SongRepository() {}
+
+    /** Factory for the composition root. */
+    @NonNull
+    public static SongRepository create() {
+        return new SongRepository();
     }
 
     /**
-     * Shuts down the executor service to prevent resource leaks.
-     * Should be called when the repository is no longer needed.
+     * Install the process-wide catalog from {@code AppContainer}.
+     * Safe to call once at app start; subsequent calls with the same instance are no-ops.
      */
+    public static void install(@NonNull SongRepository repository) {
+        synchronized (SongRepository.class) {
+            if (INSTANCE == repository) {
+                INSTALLED_FROM_APP.set(true);
+                return;
+            }
+            if (INSTANCE != null && INSTANCE != repository) {
+                Log.w(TAG, "Replacing SongRepository instance (previous will shutdown)");
+                try {
+                    INSTANCE.shutdown();
+                } catch (Exception e) {
+                    Log.w(TAG, "shutdown previous failed", e);
+                }
+            }
+            INSTANCE = repository;
+            INSTALLED_FROM_APP.set(true);
+            Log.i(TAG, "LibraryCatalog installed from AppContainer");
+        }
+    }
+
+    /**
+     * Process catalog. Prefer {@code AppContainer.libraryCatalog()} in app code.
+     * Returns the installed instance; only creates a fallback if app install was skipped
+     * (tests / early process).
+     */
+    @NonNull
+    public static SongRepository getInstance() {
+        SongRepository local = INSTANCE;
+        if (local != null) return local;
+        synchronized (SongRepository.class) {
+            if (INSTANCE == null) {
+                Log.w(TAG, "getInstance before AppContainer.install — creating fallback catalog");
+                INSTANCE = new SongRepository();
+            }
+            return INSTANCE;
+        }
+    }
+
+    /** True when {@link #install} was invoked (production path). */
+    public static boolean isInstalledFromApp() {
+        return INSTALLED_FROM_APP.get();
+    }
+
+    @Override
     public void shutdown() {
         executor.shutdown();
         try {
-            // Wait a moment for tasks to complete
             if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
                 executor.shutdownNow();
             }
@@ -48,28 +106,14 @@ public class SongRepository {
         }
     }
 
-    public static SongRepository getInstance() {
-        if (INSTANCE == null) {
-            synchronized (SongRepository.class) {
-                if (INSTANCE == null) {
-                    INSTANCE = new SongRepository();
-                }
-            }
-        }
-        return INSTANCE;
-    }
-
-    /**
-     * Asynchronously loads or re-loads all songs from a list.
-     * @param songs The list of songs to load.
-     */
-    public void setSongs(List<Song> songs) {
+    @Override
+    public void setSongs(@Nullable List<Song> songs) {
         executor.execute(() -> {
             try {
                 TreeMap<Integer, Song> songTreeMap = new TreeMap<>();
                 if (songs != null) {
                     for (Song song : songs) {
-                        if (song != null) { // Null check for each song
+                        if (song != null) {
                             songTreeMap.put((int) song.getId(), song);
                         }
                     }
@@ -81,35 +125,27 @@ public class SongRepository {
         });
     }
 
-    /**
-     * Asynchronously loads or re-loads all songs from the provided TreeMap.
-     * Call this from your UI thread (e.g., in your UIThread class).
-     * The update will be reflected globally.
-     */
-    public void loadSongs(TreeMap<Integer, Song> songTreeMap) {
+    @Override
+    public void loadSongs(@Nullable TreeMap<Integer, Song> songTreeMap) {
         executor.execute(() -> {
             try {
-                allSongs.postValue(songTreeMap);
+                allSongs.postValue(songTreeMap != null ? songTreeMap : new TreeMap<>());
             } catch (Exception e) {
                 Log.e(TAG, "Error loading songs", e);
             }
         });
     }
 
-
-    /**
-     * Gets the currently cached TreeMap of all songs.
-     * @return The global TreeMap of songs.
-     */
-
+    @NonNull
+    @Override
     public TreeMap<Integer, Song> getCachedSongs() {
         TreeMap<Integer, Song> value = allSongs.getValue();
         return value != null ? value : new TreeMap<>();
     }
 
-    public MutableLiveData<TreeMap<Integer, Song>> getSongs() {
+    @NonNull
+    @Override
+    public LiveData<TreeMap<Integer, Song>> getSongs() {
         return allSongs;
     }
-
-
 }

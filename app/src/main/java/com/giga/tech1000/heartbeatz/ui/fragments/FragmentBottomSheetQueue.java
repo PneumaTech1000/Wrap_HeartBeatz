@@ -114,7 +114,7 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
         }
 
         try {
-            songTreeMap = SongRepository.getInstance().getCachedSongs();
+            songTreeMap = HeartBeatzApp.container(requireContext()).libraryCatalog().getCachedSongs();
         } catch (Exception e) {
             Log.w(TAG, "cached songs unavailable", e);
             songTreeMap = new TreeMap<>();
@@ -355,7 +355,7 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
 
         if (songTreeMap == null) {
             try {
-                songTreeMap = SongRepository.getInstance().getCachedSongs();
+                songTreeMap = HeartBeatzApp.container(requireContext()).libraryCatalog().getCachedSongs();
             } catch (Exception ignored) {
                 songTreeMap = new TreeMap<>();
             }

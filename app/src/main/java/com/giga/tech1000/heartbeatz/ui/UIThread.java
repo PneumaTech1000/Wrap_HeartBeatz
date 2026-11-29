@@ -318,7 +318,7 @@ public class UIThread implements IPlaybackCallback {
     }
 
     public TreeMap<Integer, Song> getTreeMapOfSongs() {
-        return SongRepository.getInstance().getCachedSongs();
+        return HeartBeatzApp.container(activity).libraryCatalog().getCachedSongs();
     }
 
     public MainActivity getActivity() {

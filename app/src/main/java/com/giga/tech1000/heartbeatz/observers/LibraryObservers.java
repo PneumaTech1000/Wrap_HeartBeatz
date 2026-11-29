@@ -25,6 +25,7 @@ import com.giga.tech1000.media_player.models.Song;
 import com.giga.tech1000.media_player.models.cross_ref.GenreWithCount;
 import com.giga.tech1000.media_player.models.cross_ref.PlaylistWithCount;
 import com.giga.tech1000.media_player.repository.SongRepository;
+// SongRepository.getInstance() == AppContainer.libraryCatalog() after install
 
 import java.util.ArrayList;
 import java.util.Collections;

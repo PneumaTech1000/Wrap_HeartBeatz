@@ -20,6 +20,8 @@ import com.giga.tech1000.heartbeatz.observers.LibraryObservers;
 import com.giga.tech1000.heartbeatz.ui.UIThread;
 import com.giga.tech1000.heartbeatz.view_models.LibrarySetViewModel;
 import com.giga.tech1000.heartbeatz.view_models.SessionIdViewModel;
+import com.giga.tech1000.media_player.repository.LibraryCatalog;
+import com.giga.tech1000.media_player.repository.SongRepository;
 import com.giga.tech1000.media_player.scanners.LocalMediaScannerManager;
 
 /**
@@ -27,10 +29,13 @@ import com.giga.tech1000.media_player.scanners.LocalMediaScannerManager;
  * Prefer constructor injection into ViewModels/fragments via this container — not static service lookups.
  *
  * <p>UIThread is attached later from MainActivity because it needs the Activity instance.
+ * <p>{@link LibraryCatalog} is created and {@link SongRepository#install}ed here so media_player
+ * and UI share one process catalog.
  */
 public final class AppContainer {
 
     private final Context appContext;
+    private final SongRepository songRepository;
     private final PartySession partySession;
     private final PartyMediaConfig partyMediaConfig;
     private final PartyMediaStore partyMediaStore;
@@ -55,6 +60,9 @@ public final class AppContainer {
 
     public AppContainer(@NonNull Context context) {
         this.appContext = context.getApplicationContext();
+        // Single process song catalog — install before scanners / UI run
+        this.songRepository = SongRepository.create();
+        SongRepository.install(songRepository);
         this.partySession = new FirebasePartySession(appContext);
         // §7 Party media: edit PartyMediaConfig (or switch backend to R2 for prod)
         this.partyMediaConfig = PartyMediaConfig.debugDefaults();
@@ -83,6 +91,20 @@ public final class AppContainer {
     @NonNull
     public Context getAppContext() {
         return appContext;
+    }
+
+    /**
+     * Process-wide song index (MediaStore/Room → in-memory TreeMap).
+     * Prefer this over {@code SongRepository.getInstance()} in app code.
+     */
+    @NonNull
+    public LibraryCatalog libraryCatalog() {
+        return songRepository;
+    }
+
+    @NonNull
+    public SongRepository songRepository() {
+        return songRepository;
     }
 
     @NonNull
@@ -228,6 +250,10 @@ public final class AppContainer {
 
     public void release() {
         partySession.release();
+        try {
+            songRepository.shutdown();
+        } catch (Exception ignored) {
+        }
         detachUiThread();
     }
 }
