@@ -22,7 +22,6 @@ import com.giga.tech1000.heartbeatz.views.SpectrumView;
 import com.giga.tech1000.heartbeatz.views.knobs.KnobView;
 import com.giga.tech1000.media_player.engine.AudioEngine;
 import com.google.android.material.button.MaterialButton;
-import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.materialswitch.MaterialSwitch;
@@ -366,8 +365,7 @@ public final class EqualizerViewPanel {
         if (presetGroup != null) {
             for (int i = 0; i < presetGroup.getChildCount(); i++) {
                 View child = presetGroup.getChildAt(i);
-                if (!(child instanceof Chip)) continue;
-                Chip chip = (Chip) child;
+                if (!(child instanceof Chip chip)) continue;
                 chip.setOnClickListener(v -> {
                     pushHistory();
                     String name = chip.getText() != null ? chip.getText().toString() : "";

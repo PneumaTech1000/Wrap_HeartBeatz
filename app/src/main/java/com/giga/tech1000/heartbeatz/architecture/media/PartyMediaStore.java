@@ -17,7 +17,7 @@ import java.util.concurrent.Executor;
 public interface PartyMediaStore {
 
     /**
-     * Upload local audio for a party track.
+     * Upload local audio for a party track.`
      *
      * @param partyId   Firebase party id
      * @param trackId   app track / media store id
