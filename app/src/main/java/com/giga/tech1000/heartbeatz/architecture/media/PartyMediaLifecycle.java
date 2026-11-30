@@ -18,6 +18,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import com.giga.tech1000.heartbeatz.architecture.party.PartyLog;
+import com.giga.tech1000.heartbeatz.architecture.party.PartyFailureCode;
+import com.giga.tech1000.heartbeatz.architecture.party.PartyFailureReporter;
 /**
  * Keeps free-tier object storage lean for online party media.
  * During party: files stay. On track remove or party end: deleted from cloud.
@@ -48,7 +50,7 @@ public final class PartyMediaLifecycle {
             ref.setValue(row);
             PartyLog.d("PartyMediaLifecycle", "Registered media " + objectKey);
         } catch (Exception e) {
-            PartyLog.w("PartyMediaLifecycle", "registerUploaded failed", e);
+            PartyFailureReporter.get().hard(PartyFailureCode.MEDIA_UPLOAD, "PartyMediaLifecycle", "registerUploaded", e);
         }
     }
 
@@ -59,14 +61,16 @@ public final class PartyMediaLifecycle {
                 store.delete(objectKey);
                 PartyLog.i("PartyMediaLifecycle", "Deleted track object: " + objectKey);
             } catch (Exception e) {
-                PartyLog.w("PartyMediaLifecycle", "deleteTrackObject failed: " + objectKey, e);
+                PartyFailureReporter.get().soft(PartyFailureCode.MEDIA_PURGE, "PartyMediaLifecycle", "deleteTrackObject " + objectKey, e);
             }
         });
         String partyId = partyIdFromKey(objectKey);
         if (partyId != null) {
             try {
                 mediaIndexRef(partyId).child(safeFirebaseKey(objectKey)).removeValue();
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                PartyFailureReporter.get().soft(PartyFailureCode.MEDIA_PURGE,
+                        "PartyMediaLifecycle", "mediaIndex remove after delete", e);
             }
         }
     }
@@ -78,12 +82,14 @@ public final class PartyMediaLifecycle {
                 store.delete(objectKey);
                 PartyLog.i("PartyMediaLifecycle", "Deleted track object: " + objectKey);
             } catch (Exception e) {
-                PartyLog.w("PartyMediaLifecycle", "deleteTrackObject failed: " + objectKey, e);
+                PartyFailureReporter.get().soft(PartyFailureCode.MEDIA_PURGE, "PartyMediaLifecycle", "deleteTrackObject " + objectKey, e);
             }
         });
         try {
             mediaIndexRef(partyId).child(safeFirebaseKey(objectKey)).removeValue();
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.MEDIA_PURGE,
+                    "PartyMediaLifecycle", "mediaIndex remove", e);
         }
     }
 
@@ -95,24 +101,24 @@ public final class PartyMediaLifecycle {
             try {
                 keys.addAll(readIndexKeysBlocking(id));
             } catch (Exception e) {
-                PartyLog.w("PartyMediaLifecycle", "mediaIndex read failed", e);
+                PartyFailureReporter.get().soft(PartyFailureCode.MEDIA_PURGE, "PartyMediaLifecycle", "mediaIndex read", e);
             }
             for (String key : keys) {
                 try {
                     store.delete(key);
                 } catch (Exception e) {
-                    PartyLog.w("PartyMediaLifecycle", "delete key failed: " + key, e);
+                    PartyFailureReporter.get().soft(PartyFailureCode.MEDIA_PURGE, "PartyMediaLifecycle", "delete key " + key, e);
                 }
             }
             try {
                 store.deletePartyPrefix(id);
             } catch (Exception e) {
-                PartyLog.w("PartyMediaLifecycle", "deletePartyPrefix failed", e);
+                PartyFailureReporter.get().soft(PartyFailureCode.MEDIA_PURGE, "PartyMediaLifecycle", "deletePartyPrefix", e);
             }
             try {
                 mediaIndexRef(id).removeValue();
             } catch (Exception e) {
-                PartyLog.w("PartyMediaLifecycle", "mediaIndex clear failed", e);
+                PartyFailureReporter.get().soft(PartyFailureCode.MEDIA_PURGE, "PartyMediaLifecycle", "mediaIndex clear", e);
             }
             PartyLog.i("PartyMediaLifecycle", "Purged party media for " + id + " (index keys=" + keys.size() + ")");
         });

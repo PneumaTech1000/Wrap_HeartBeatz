@@ -24,20 +24,41 @@ import com.giga.tech1000.media_player.models.Song;
 import java.io.File;
 
 import com.giga.tech1000.heartbeatz.architecture.party.PartyLog;
+import com.giga.tech1000.heartbeatz.architecture.party.venue.VenueCoordinator;
+import com.giga.tech1000.heartbeatz.architecture.party.venue.VenueMediaUrlResolver;
+import com.giga.tech1000.heartbeatz.architecture.party.live.LiveLockManager;
 /**
- * Host: upload track + publish schedule anchors (4s lookahead, scheduleId, host mono).
+ * Host: upload track → hand off to same cloud URL → publish SET anchors.
  * Guest: {@link TimeEngine} + {@link TimeEnginePlayerBridge}
- * (LOADING → BUFFERING → ARMED muted → LOCKED; lag → STALE silent → re-arm).
+ * (LOADING → BUFFERING → ARMED → LOCKED free-run; bias learn; rare hard seek).
+ * <p>
+ * P0 harden: host plays uploaded URL, periodic epoch re-anchor, seek detect,
+ * sticky media, concrete epochServerMs, sync-quality LiveData.
  */
 public final class PartyLiveBridge {
     /** Host position heartbeat — light load, not a tight loop. */
     private static final long HEARTBEAT_MS = 2_000L;
     /** Floor between non-forced Firebase writes (CPU / radio / heat). */
     private static final long MIN_PUBLISH_GAP_MS = 1_800L;
+    /**
+     * While playing, force a fresh epoch (same scheduleId) so long tracks stay
+     * anchored without full guest re-arm. ~25s balances radio vs accuracy.
+     */
+    private static final long REANCHOR_INTERVAL_MS = 25_000L;
+    /** Media vs wall skew larger than this ⇒ treat as host seek/scrub. */
+    private static final long SEEK_DETECT_JUMP_MS = 2_500L;
+    /** After cloud handoff, wait for Media3 settle before force-epoch publish. */
+    private static final long CLOUD_HANDOFF_SETTLE_MS = 400L;
 
     private final PartyTrackUploader uploader;
     private final PartyPlaybackSyncRepository syncRepo;
     private final PartyMediaLifecycle mediaLifecycle;
+    @Nullable private final PartyQueueRepository queueRepo;
+    @Nullable private final VenueCoordinator venueCoordinator;
+    @Nullable private final VenueMediaUrlResolver venueResolver;
+    @Nullable private final LiveLockManager liveLockManager;
+    @Nullable private String lastLanMediaUrl;
+    @Nullable private java.io.File lastLocalFile;
     private final TimeEngine timeEngine = new TimeEngine();
     private final TimeEnginePlayerBridge playerBridge = new TimeEnginePlayerBridge(timeEngine);
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -56,11 +77,21 @@ public final class PartyLiveBridge {
     private long lastPublishedPos = -1;
     private boolean lastPublishedPlaying;
     private long lastPublishMonoMs;
-    /** Bump scheduleId only on track change / pause / play / seek — not every heartbeat. */
+    /** Bump scheduleId on track / pause / play / seek — not on quiet re-anchor. */
     private long forceScheduleId;
     /** Last epoch written (heartbeats reuse; force events replace). */
     private long lastEpochMediaMs = -1L;
     private long lastEpochServerMs = -1L;
+    /** Mono time of last force-epoch write (re-anchor clock). */
+    private long lastForceEpochMonoMs;
+    /**
+     * While true, ignore song LiveData (cloud handoff posts a synthetic Song
+     * and must not trigger another upload).
+     */
+    private boolean suppressHostSongUpload;
+    /** Track id for which cloud handoff already ran this party session. */
+    @Nullable private String cloudHandoffTrackId;
+
     /** Guest: last known good stream URL (host packets may omit URL; never wipe this). */
     @Nullable private String guestStickyMediaUrl;
     @Nullable private String guestStickyObjectKey;
@@ -68,6 +99,8 @@ public final class PartyLiveBridge {
     private final MutableLiveData<PartyPlaybackSync> latestSync = new MutableLiveData<>(null);
     private final MutableLiveData<Boolean> guestLockedUi = new MutableLiveData<>(false);
     private final MutableLiveData<Long> idealPositionLive = new MutableLiveData<>(0L);
+    private final MutableLiveData<PartySyncQuality> syncQualityLive =
+            new MutableLiveData<>(PartySyncQuality.UNKNOWN);
 
     @Nullable private Observer<Song> songObserver;
     @Nullable private Observer<Boolean> playingObserver;
@@ -79,7 +112,7 @@ public final class PartyLiveBridge {
         @Override
         public void run() {
             if (hosting && activePartyId != null && playback != null) {
-                publishPositionOnly(false);
+                hostHeartbeatTick();
                 main.postDelayed(this, HEARTBEAT_MS);
             }
         }
@@ -88,13 +121,31 @@ public final class PartyLiveBridge {
     public PartyLiveBridge(
             @NonNull PartyTrackUploader uploader,
             @NonNull PartyPlaybackSyncRepository syncRepo,
-            @NonNull PartyMediaLifecycle mediaLifecycle) {
+            @NonNull PartyMediaLifecycle mediaLifecycle,
+            @Nullable PartyQueueRepository queueRepo,
+            @Nullable VenueCoordinator venueCoordinator,
+            @Nullable VenueMediaUrlResolver venueResolver,
+            @Nullable LiveLockManager liveLockManager) {
         this.uploader = uploader;
         this.syncRepo = syncRepo;
         this.mediaLifecycle = mediaLifecycle;
+        this.queueRepo = queueRepo;
+        this.venueCoordinator = venueCoordinator;
+        this.venueResolver = venueResolver;
+        this.liveLockManager = liveLockManager;
     }
 
     @NonNull
+    @NonNull
+    public androidx.lifecycle.LiveData<PartyFailure> observeFailures() {
+        return PartyFailureReporter.get().latestFailure();
+    }
+
+    @NonNull
+    public androidx.lifecycle.LiveData<PartyFailure> observeHardFailures() {
+        return PartyFailureReporter.get().latestHardFailure();
+    }
+
     public TimeEngine timeEngine() {
         return timeEngine;
     }
@@ -130,6 +181,12 @@ public final class PartyLiveBridge {
         return playerBridge.getReadyForUi();
     }
 
+    /** Guest sync quality for UI chip (tight / soft / drifting). */
+    @NonNull
+    public LiveData<PartySyncQuality> getSyncQuality() {
+        return syncQualityLive;
+    }
+
     /**
      * Call when host party is live. Idempotent for the same partyId — LiveData
      * re-emits of HOSTING must not tear down session / clear mediaUrl.
@@ -156,6 +213,14 @@ public final class PartyLiveBridge {
         }
         main.removeCallbacks(heartbeat);
         main.postDelayed(heartbeat, HEARTBEAT_MS);
+        if (queueRepo != null) {
+            queueRepo.observeParty(partyId);
+        }
+        if (venueCoordinator != null) {
+            venueCoordinator.startHost(partyId);
+        }
+        com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
+                .get().enterStandardParty(partyId, true);
         PartyLog.i("PartyLiveBridge", "Host bridge started party=" + partyId);
     }
 
@@ -199,6 +264,14 @@ public final class PartyLiveBridge {
             main.post(() -> onGuestSync(existing));
         }
 
+        if (queueRepo != null) {
+            queueRepo.observeParty(partyId);
+        }
+        if (venueCoordinator != null) {
+            venueCoordinator.observeGuest(partyId);
+        }
+        com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
+                .get().enterStandardParty(partyId, false);
         PartyLog.i("PartyLiveBridge", "Guest bridge started party=" + partyId
                 + " playback=" + (playback != null)
                 + " hasCachedSync=" + (existing != null));
@@ -211,9 +284,23 @@ public final class PartyLiveBridge {
         if (guestSyncObserver != null) {
             try {
                 syncRepo.getSync().removeObserver(guestSyncObserver);
-            } catch (Exception ignored) { }
+            } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
             guestSyncObserver = null;
         }
+        if (queueRepo != null) {
+            queueRepo.stopObserving();
+        }
+        if (venueCoordinator != null) {
+            venueCoordinator.shutdown();
+        }
+        if (liveLockManager != null) {
+            liveLockManager.stop();
+        }
+        lastLanMediaUrl = null;
+        lastLocalFile = null;
         playerBridge.reset();
         hosting = false;
         activePartyId = null;
@@ -226,6 +313,9 @@ public final class PartyLiveBridge {
         forceScheduleId = 0;
         lastEpochMediaMs = -1L;
         lastEpochServerMs = -1L;
+        lastForceEpochMonoMs = 0;
+        suppressHostSongUpload = false;
+        cloudHandoffTrackId = null;
         lastPublishedPos = -1;
         lastPublishMonoMs = 0;
         guestStickyMediaUrl = null;
@@ -233,6 +323,10 @@ public final class PartyLiveBridge {
         guestLockedUi.postValue(false);
         latestSync.postValue(null);
         idealPositionLive.postValue(0L);
+        syncQualityLive.postValue(PartySyncQuality.UNKNOWN);
+        com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
+                .get().clearParty();
+        PartyFailureReporter.get().clear();
     }
 
     public void attachPlaybackForGuest(@Nullable PlaybackStateRepository repo) {
@@ -262,19 +356,7 @@ public final class PartyLiveBridge {
         uploadObserver = status -> {
             if (status == null) return;
             if (status.state == PartyTrackUploader.State.SUCCESS && status.result != null) {
-                PartyMediaObject obj = status.result;
-                if (obj.mediaUrl != null && !obj.mediaUrl.isEmpty()) {
-                    lastMediaUrl = obj.mediaUrl;
-                }
-                if (obj.objectKey != null && !obj.objectKey.isEmpty()) {
-                    lastObjectKey = obj.objectKey;
-                }
-                if (activePartyId != null && lastObjectKey != null) {
-                    mediaLifecycle.registerUploaded(activePartyId, lastObjectKey, lastUploadedTrackId);
-                }
-                boolean playing = playback != null && playback.isPlayingSync();
-                publishFullSync(playing, true);
-                PartyLog.i("PartyLiveBridge", "Upload ready url sticky=" + (lastMediaUrl != null));
+                onHostUploadSuccess(status.result);
             } else if (status.state == PartyTrackUploader.State.ERROR) {
                 PartyLog.e("PartyLiveBridge", "Upload error: " + status.errorMessage);
             }
@@ -282,23 +364,116 @@ public final class PartyLiveBridge {
         uploader.getStatus().observeForever(uploadObserver);
     }
 
+    /**
+     * Register object, hand host playback to the same public URL guests will use,
+     * then force a new epoch so the timeline matches the cloud decoder path.
+     */
+    private void onHostUploadSuccess(@NonNull PartyMediaObject obj) {
+        if (obj.mediaUrl != null && !obj.mediaUrl.isEmpty()) {
+            lastMediaUrl = obj.mediaUrl;
+        }
+        if (obj.objectKey != null && !obj.objectKey.isEmpty()) {
+            lastObjectKey = obj.objectKey;
+        }
+        if (activePartyId != null && lastObjectKey != null) {
+            mediaLifecycle.registerUploaded(activePartyId, lastObjectKey, lastUploadedTrackId);
+        }
+        // P2: keep shared DJ queue in sync with host cloud media
+        if (queueRepo != null && activePartyId != null && lastMediaUrl != null) {
+            try {
+                long dur = 0L;
+                if (playback != null) {
+                    try {
+                        dur = playback.getCurrentDurationSync();
+                    } catch (Exception e) {
+                        PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                                "PartyLiveBridge", "read duration for SET publish", e);
+                    }
+                }
+                queueRepo.hostMarkTrackReady(
+                        activePartyId,
+                        lastUploadedTrackId,
+                        lastMediaUrl,
+                        lastObjectKey,
+                        lastTitle,
+                        lastArtist,
+                        lastAlbum,
+                        dur);
+            } catch (Exception e) {
+                PartyLog.w("PartyLiveBridge", "queue mark ready skipped: " + e.getMessage());
+            }
+        }
+        PartyLog.i("PartyLiveBridge", "Upload ready url sticky=" + (lastMediaUrl != null)
+                + " key=" + lastObjectKey);
+
+        if (lastMediaUrl == null || lastMediaUrl.isEmpty() || playback == null) {
+            publishFullSync(playback != null && playback.isPlayingSync(), true, true);
+            return;
+        }
+
+        final String url = lastMediaUrl;
+        final String trackId = lastUploadedTrackId;
+        final long pos = Math.max(0L, playback.getCurrentPositionSync());
+        final boolean playing = playback.isPlayingSync();
+
+        // Avoid re-entrant upload when synthetic Song is posted
+        suppressHostSongUpload = true;
+        cloudHandoffTrackId = trackId;
+        try {
+            playback.playPartyStream(
+                    url,
+                    trackId,
+                    lastTitle,
+                    lastArtist,
+                    lastAlbum,
+                    pos,
+                    playing);
+            PartyLog.i("SET", "hostCloudHandoff url=… trackId=" + trackId
+                    + " pos=" + pos + " play=" + playing);
+        } catch (Exception e) {
+            PartyLog.e("PartyLiveBridge", "host cloud handoff failed", e);
+            suppressHostSongUpload = false;
+            publishFullSync(playing, true, true);
+            return;
+        }
+
+        // Settle Media3 prepare/seek, then publish authoritative epoch from stream position
+        main.postDelayed(() -> {
+            suppressHostSongUpload = false;
+            if (!hosting || activePartyId == null || playback == null) return;
+            if (lastMediaUrl == null || !lastMediaUrl.equals(url)) return;
+            boolean stillPlaying = playback.isPlayingSync();
+            publishFullSync(stillPlaying, true, true);
+            lastForceEpochMonoMs = SystemClock.elapsedRealtime();
+        }, CLOUD_HANDOFF_SETTLE_MS);
+    }
+
     private void unbindHostObservers() {
         if (playback != null) {
             if (songObserver != null) {
                 try {
                     playback.getCurrentSong().removeObserver(songObserver);
-                } catch (Exception ignored) { }
+                } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
             }
             if (playingObserver != null) {
                 try {
                     playback.isPlaying().removeObserver(playingObserver);
-                } catch (Exception ignored) { }
+                } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
             }
         }
         if (uploadObserver != null) {
             try {
                 uploader.getStatus().removeObserver(uploadObserver);
-            } catch (Exception ignored) { }
+            } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
         }
         songObserver = null;
         playingObserver = null;
@@ -307,7 +482,32 @@ public final class PartyLiveBridge {
 
     private void onHostSong(@Nullable Song song) {
         if (!hosting || activePartyId == null || song == null) return;
+        if (suppressHostSongUpload) {
+            PartyLog.d("PartyLiveBridge", "onHostSong suppressed (cloud handoff)");
+            return;
+        }
+
         String trackId = String.valueOf(song.getId());
+        String dataPath = null;
+        try {
+            dataPath = song.getData();
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
+
+        // Already playing the party cloud URL for this track — do not re-upload
+        if (lastMediaUrl != null
+                && dataPath != null
+                && dataPath.equals(lastMediaUrl)) {
+            return;
+        }
+        if (trackId.equals(cloudHandoffTrackId)
+                && lastMediaUrl != null
+                && !lastMediaUrl.isEmpty()) {
+            return;
+        }
+
         boolean trackChanged = lastUploadedTrackId == null || !lastUploadedTrackId.equals(trackId);
         lastUploadedTrackId = trackId;
         lastTitle = song.getTitle();
@@ -325,24 +525,37 @@ public final class PartyLiveBridge {
             forceScheduleId = 0;
             lastEpochMediaMs = -1L;
             lastEpochServerMs = -1L;
+            lastForceEpochMonoMs = 0;
+            cloudHandoffTrackId = null;
+            lastLocalFile = null;
+            lastLanMediaUrl = null;
+        } else if (lastMediaUrl != null && !lastMediaUrl.isEmpty()) {
+            // Same track already uploaded this session
+            return;
         }
 
         File file = null;
         try {
-            String data = song.getData();
-            if (data != null && !data.isEmpty()) {
-                file = new File(data);
+            if (dataPath != null && !dataPath.isEmpty() && !dataPath.startsWith("http")) {
+                file = new File(dataPath);
             }
         } catch (Exception e) {
             PartyLog.w("PartyLiveBridge", "No local path for song", e);
         }
         if (file == null || !file.exists()) {
-            PartyLog.w("PartyLiveBridge", "No file to upload for track " + trackId);
+            PartyLog.w("PartyLiveBridge", "No file to upload for track " + trackId
+                    + " data=" + dataPath);
             return;
         }
         String mime = resolveAudioMime(file);
+        lastLocalFile = file;
+        if (venueCoordinator != null) {
+            venueCoordinator.registerLocalTrack(trackId, file);
+            lastLanMediaUrl = venueCoordinator.lanTrackUrl(trackId);
+        }
         PartyLog.d("PartyLiveBridge", "Uploading party track " + trackId
-                + " " + file.getName() + " mime=" + mime);
+                + " " + file.getName() + " mime=" + mime
+                + " lan=" + lastLanMediaUrl);
         uploader.uploadAsync(activePartyId, trackId, file, mime, null);
     }
 
@@ -382,9 +595,48 @@ public final class PartyLiveBridge {
         }
     }
 
-    private void publishPositionOnly(boolean forceNewSchedule) {
+    /**
+     * Heartbeat: quiet position publish, seek detection, or periodic epoch re-anchor.
+     */
+    private void hostHeartbeatTick() {
         if (!hosting || activePartyId == null || playback == null) return;
-        // Wait until at least one successful upload for this party session
+        if (lastMediaUrl == null || lastMediaUrl.isEmpty()) return;
+
+        boolean playing = playback.isPlayingSync();
+        long pos = playback.getCurrentPositionSync();
+        long now = SystemClock.elapsedRealtime();
+
+        // Host scrub/seek while playing → new schedule + epoch (guests may re-arm)
+        if (playing && lastPublishedPos >= 0 && lastPublishMonoMs > 0) {
+            long wall = now - lastPublishMonoMs;
+            if (wall > 200L && wall < 8_000L) {
+                long expected = lastPublishedPos + wall;
+                long skew = Math.abs(pos - expected);
+                if (skew >= SEEK_DETECT_JUMP_MS) {
+                    PartyLog.i("SET", "hostSeekDetect skew=" + skew
+                            + " pos=" + pos + " expected≈" + expected);
+                    publishFullSync(playing, true, true);
+                    lastForceEpochMonoMs = now;
+                    return;
+                }
+            }
+        }
+
+        // Periodic quiet re-anchor: new epochMedia/epochServer, same scheduleId
+        if (playing
+                && lastForceEpochMonoMs > 0
+                && (now - lastForceEpochMonoMs) >= REANCHOR_INTERVAL_MS) {
+            PartyLog.i("SET", "hostReanchor intervalMs=" + (now - lastForceEpochMonoMs));
+            publishFullSync(playing, true, false);
+            lastForceEpochMonoMs = now;
+            return;
+        }
+
+        publishPositionOnly(false);
+    }
+
+    private void publishPositionOnly(boolean forceTransport) {
+        if (!hosting || activePartyId == null || playback == null) return;
         if (lastMediaUrl == null || lastMediaUrl.isEmpty()) {
             return;
         }
@@ -392,7 +644,7 @@ public final class PartyLiveBridge {
         long pos = playback.getCurrentPositionSync();
         long now = SystemClock.elapsedRealtime();
 
-        if (!forceNewSchedule) {
+        if (!forceTransport) {
             if (now - lastPublishMonoMs < MIN_PUBLISH_GAP_MS) {
                 return;
             }
@@ -401,32 +653,48 @@ public final class PartyLiveBridge {
             }
         }
 
-        lastPublishedPos = pos;
-        lastPublishedPlaying = playing;
-        lastPublishMonoMs = now;
-        publishFullSync(playing, forceNewSchedule);
+        // Play/pause/seek-class transport → force epoch + new scheduleId
+        if (forceTransport) {
+            publishFullSync(playing, true, true);
+            lastForceEpochMonoMs = now;
+            return;
+        }
+
+        // Quiet heartbeat — position only, sticky epoch
+        publishFullSync(playing, false, false);
     }
 
-    private void publishFullSync(boolean isPlaying, boolean forceNewSchedule) {
+    /**
+     * @param forceEpoch   write new epochMedia/epochServer (and sample server clock now)
+     * @param bumpSchedule new scheduleId so guests may re-arm (track / seek / play-pause)
+     */
+    private void publishFullSync(boolean isPlaying, boolean forceEpoch, boolean bumpSchedule) {
         if (!hosting || activePartyId == null || playback == null) return;
         if (lastMediaUrl == null || lastMediaUrl.isEmpty()) {
             PartyLog.d("PartyLiveBridge", "skip publish — no mediaUrl yet");
             return;
         }
 
+        // Sample position and server clock as close together as possible
         long pos = playback.getCurrentPositionSync();
         long dur = 0;
         try {
             dur = playback.getCurrentDurationSync();
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                    "PartyLiveBridge", "SET/publish path failed", e);
+        }
 
-        boolean forceEpoch = forceNewSchedule || forceScheduleId == 0;
+        boolean needEpoch = forceEpoch || forceScheduleId == 0;
         long scheduleId;
-        if (forceEpoch) {
+        if (needEpoch && bumpSchedule) {
             scheduleId = PartyPlaybackSync.nextScheduleId();
             forceScheduleId = scheduleId;
+        } else if (forceScheduleId == 0) {
+            scheduleId = PartyPlaybackSync.nextScheduleId();
+            forceScheduleId = scheduleId;
+            needEpoch = true;
         } else {
-            // Heartbeats keep the same scheduleId so guests do not re-arm
             scheduleId = forceScheduleId;
         }
 
@@ -441,13 +709,23 @@ public final class PartyLiveBridge {
                 dur,
                 isPlaying,
                 scheduleId,
-                forceEpoch,
+                needEpoch,
                 lastEpochMediaMs,
                 lastEpochServerMs);
-        if (forceEpoch) {
+        if (lastLanMediaUrl != null && !lastLanMediaUrl.isEmpty()) {
+            sync.lanMediaUrl = lastLanMediaUrl;
+        } else if (venueCoordinator != null && lastUploadedTrackId != null) {
+            String lan = venueCoordinator.lanTrackUrl(lastUploadedTrackId);
+            if (lan != null) {
+                lastLanMediaUrl = lan;
+                sync.lanMediaUrl = lan;
+            }
+        }
+
+        if (needEpoch) {
             lastEpochMediaMs = sync.epochMediaMs;
-            // epochServerMs resolved by Firebase; keep estimate for local continuity
             lastEpochServerMs = sync.epochServerMs;
+            lastForceEpochMonoMs = SystemClock.elapsedRealtime();
         }
         lastPublishMonoMs = SystemClock.elapsedRealtime();
         lastPublishedPos = pos;
@@ -455,11 +733,11 @@ public final class PartyLiveBridge {
         latestSync.postValue(sync);
         syncRepo.publishHostSync(activePartyId, sync);
 
-        // SET host publish — correlate with guest SET lines via scheduleId / epochMedia
         PartyServerClock clock = PartyServerClock.get();
         PartyLog.i("SET", "hostPub"
                 + " scheduleId=" + scheduleId
-                + " forceEpoch=" + forceEpoch
+                + " forceEpoch=" + needEpoch
+                + " bumpSched=" + bumpSchedule
                 + " playing=" + isPlaying
                 + " pos=" + pos
                 + " dur=" + dur
@@ -485,21 +763,15 @@ public final class PartyLiveBridge {
             sync.receivedAtDeviceMs = System.currentTimeMillis();
         }
 
-        // Sticky URL: host may omit mediaUrl on some packets; never lose a good URL mid-track
-        if (sync.mediaUrl != null && !sync.mediaUrl.isEmpty()) {
-            guestStickyMediaUrl = sync.mediaUrl;
-        }
-        if (sync.objectKey != null && !sync.objectKey.isEmpty()) {
-            guestStickyObjectKey = sync.objectKey;
-        }
-        if ((sync.mediaUrl == null || sync.mediaUrl.isEmpty()) && guestStickyMediaUrl != null) {
-            sync.mediaUrl = guestStickyMediaUrl;
-            if (sync.objectKey == null || sync.objectKey.isEmpty()) {
-                sync.objectKey = guestStickyObjectKey;
-            }
-        }
-
-        boolean hasUrl = sync.mediaUrl != null && !sync.mediaUrl.isEmpty();
+        // Sticky URL: pure rules in SetStickyMedia (host heartbeats may omit mediaUrl)
+        SetStickyMedia.Result sticky = SetStickyMedia.apply(
+                sync.mediaUrl, sync.objectKey, sync.lanMediaUrl,
+                guestStickyMediaUrl, guestStickyObjectKey);
+        guestStickyMediaUrl = sticky.stickyUrl;
+        guestStickyObjectKey = sticky.stickyObjectKey;
+        sync.mediaUrl = sticky.mediaUrl;
+        sync.objectKey = sticky.objectKey;
+        boolean hasUrl = sticky.hasPlayableUrl;
 
         if (!hasUrl) {
             PartyLog.d("SET", "guestRx scheduleId=" + sync.scheduleId
@@ -515,26 +787,95 @@ public final class PartyLiveBridge {
             return;
         }
 
-        long monoRecv = SystemClock.elapsedRealtime();
-        TimeAnchor anchor = TimeAnchor.fromSync(sync, monoRecv);
-        playerBridge.onAnchor(anchor);
+        // P5 Live Lock: when WebRTC audio is authoritative, do not SET-seek Media3
+        if (liveLockManager != null && liveLockManager.isLiveNow()) {
+            PartyLog.d("LiveLock", "SET chase suppressed (WebRTC live) scheduleId="
+                    + sync.scheduleId + " title=" + sync.title);
+            latestSync.postValue(sync);
+            return;
+        }
 
+        // P4 Venue: probe LAN off main thread, then apply anchor with preferred URL
+        final PartyPlaybackSync packet = sync;
+        Runnable apply = () -> {
+            long monoRecv = SystemClock.elapsedRealtime();
+            TimeAnchor anchor = TimeAnchor.fromSync(packet, monoRecv);
+            playerBridge.onAnchor(anchor);
+            latestSync.postValue(packet);
+            // ideal/quality logging continues below only when applied inline
+        };
+
+        if (venueResolver != null && venueCoordinator != null) {
+            var meta = venueCoordinator.getVenueMeta().getValue();
+            boolean venueOn = meta != null && meta.enabled;
+            String lan = packet.lanMediaUrl;
+            if ((lan == null || lan.isEmpty()) && venueOn && packet.trackId != null) {
+                lan = venueCoordinator.lanTrackUrl(packet.trackId);
+            }
+            final String lanUrl = lan;
+            if (venueOn && lanUrl != null && !lanUrl.isEmpty()) {
+                final String cloud = packet.mediaUrl;
+                venueResolver.resolveAsync(cloud, lanUrl, true, preferred -> main.post(() -> {
+                    if (preferred != null && !preferred.isEmpty()) {
+                        packet.mediaUrl = preferred;
+                    }
+                    long monoRecv = SystemClock.elapsedRealtime();
+                    TimeAnchor anchor = TimeAnchor.fromSync(packet, monoRecv);
+                    playerBridge.onAnchor(anchor);
+                    finishGuestSyncMetrics(packet, monoRecv);
+                }));
+                return;
+            }
+        }
+
+        long monoRecv = SystemClock.elapsedRealtime();
+        TimeAnchor anchor = TimeAnchor.fromSync(packet, monoRecv);
+        playerBridge.onAnchor(anchor);
+        finishGuestSyncMetrics(packet, monoRecv);
+    }
+
+    private void finishGuestSyncMetrics(@NonNull PartyPlaybackSync sync, long monoRecv) {
         long ideal = timeEngine.idealTrackPositionMs();
         long local = -1L;
         try {
-            local = playback.getCurrentPositionSync();
-        } catch (Exception ignored) { }
+            if (playback != null) {
+                local = playback.getCurrentPositionSync();
+            }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "PartyLiveBridge", "read position for SET metrics", e);
+        }
         PartyServerClock clock = PartyServerClock.get();
         long serverNow = clock.isReady() ? clock.serverNowMs() : -1L;
         long epochAge = (sync.hasEpoch() && serverNow > 0)
                 ? (serverNow - sync.epochServerMs) : -1L;
         long delta = (ideal >= 0 && local >= 0) ? (local - ideal) : 0L;
 
-        // SET guest receive — same scheduleId as hostPub for cross-device compare
+        TimeEnginePhase phase = timeEngine.phase();
+        boolean buffering = phase == TimeEnginePhase.LOADING
+                || phase == TimeEnginePhase.BUFFERING
+                || phase == TimeEnginePhase.ARMED
+                || phase == TimeEnginePhase.IDLE;
+        PartySyncQuality q = PartySyncQuality.fromDeltaMs(delta, sync.isPlaying, buffering);
+        PartySyncQuality prevQ = syncQualityLive.getValue();
+        if (prevQ == PartySyncQuality.TIGHT && q == PartySyncQuality.SOFT
+                && Math.abs(delta) < 220L) {
+            q = PartySyncQuality.TIGHT;
+        } else if (prevQ == PartySyncQuality.SOFT && q == PartySyncQuality.DRIFTING
+                && Math.abs(delta) < 900L) {
+            q = PartySyncQuality.SOFT;
+        }
+        if (q != prevQ) {
+            syncQualityLive.postValue(q);
+        }
+
         PartyLog.i("SET", "guestRx"
                 + " scheduleId=" + sync.scheduleId
                 + " playing=" + sync.isPlaying
                 + " pos=" + sync.positionMs
+                + " media=" + (sync.mediaUrl != null && sync.mediaUrl.startsWith("http://192.")
+                    ? "LAN" : (sync.mediaUrl != null && sync.mediaUrl.startsWith("http") ? "cloud" : "local"))
+                + " lan=" + (sync.lanMediaUrl != null)
                 + " epochMedia=" + sync.epochMediaMs
                 + " epochServer=" + sync.epochServerMs
                 + " epochAgeMs=" + epochAge
@@ -543,7 +884,8 @@ public final class PartyLiveBridge {
                 + " ideal=" + ideal
                 + " local=" + local
                 + " delta=" + delta
-                + " phase=" + timeEngine.phase()
+                + " quality=" + q
+                + " phase=" + phase
                 + " clockReady=" + clock.isReady()
                 + " offsetMs=" + clock.getOffsetMs()
                 + " serverNow=" + serverNow

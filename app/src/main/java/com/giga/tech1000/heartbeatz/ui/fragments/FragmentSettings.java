@@ -53,6 +53,23 @@ public class FragmentSettings extends Fragment {
         MaterialToolbar toolbar = view.findViewById(R.id.settings_toolbar);
         toolbar.setNavigationOnClickListener(v -> close());
 
+        // B5: dynamic bottom pad so mini player + nav never cover settings rows
+        View scroll = view.findViewById(R.id.settings_scroll);
+        try {
+            var chrome = HeartBeatzApp.container(requireContext()).playerChrome();
+            chrome.updateSystemInsets(view);
+            chrome.getInsets().observe(getViewLifecycleOwner(), insets -> {
+                if (insets != null) {
+                    com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator
+                            .applyBottomPadding(scroll, insets.contentBottomPaddingPx);
+                }
+            });
+            // Seed once in case LiveData already has a value
+            com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator
+                    .applyBottomPadding(scroll, chrome.current().contentBottomPaddingPx);
+        } catch (Exception ignored) {
+        }
+
         bindProfile(view);
         bindAudio(view);
         bindPlayback(view);
@@ -106,16 +123,41 @@ public class FragmentSettings extends Fragment {
         Slider crossfade = view.findViewById(R.id.slider_crossfade);
         TextView crossfadeVal = view.findViewById(R.id.txt_crossfade_val);
 
-        gapless.setOnCheckedChangeListener((b, checked) ->
-                persistHint("gapless", checked));
+        // P6 transitions — wire to PlaybackTransitionSettings
+        try {
+            com.giga.tech1000.media_player.engine.PlaybackTransitionSettings ts =
+                    new com.giga.tech1000.media_player.engine.PlaybackTransitionSettings(requireContext());
+            gapless.setChecked(ts.isGaplessEnabled());
+            float sec = ts.getCrossfadeMs() / 1000f;
+            crossfade.setValue(Math.min(crossfade.getValueTo(), Math.max(crossfade.getValueFrom(), sec)));
+            crossfadeVal.setText(String.format(java.util.Locale.US, "%.1fs", sec));
+        } catch (Exception ignored) { }
+
+        gapless.setOnCheckedChangeListener((b, checked) -> {
+            persistHint("gapless", checked);
+            applyTransitions(gapless.isChecked(), crossfade.getValue());
+        });
         replay.setOnCheckedChangeListener((b, checked) ->
                 persistHint("replay_gain", checked));
 
         crossfade.addOnChangeListener((slider, value, fromUser) -> {
             if (fromUser) {
                 crossfadeVal.setText(String.format(java.util.Locale.US, "%.1fs", value));
+                applyTransitions(gapless.isChecked(), value);
             }
         });
+    }
+
+    private void applyTransitions(boolean gaplessOn, float crossfadeSeconds) {
+        try {
+            int ms = Math.round(crossfadeSeconds * 1000f);
+            HeartBeatzApp.container(requireContext())
+                    .requireUiThread()
+                    .getPlaybackStateRepository()
+                    .setPlaybackTransitions(gaplessOn, ms);
+        } catch (Exception e) {
+            Toast.makeText(requireContext(), "Could not save transitions", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void bindPlayback(View view) {
@@ -153,17 +195,71 @@ public class FragmentSettings extends Fragment {
             stats.setText("Monitored local library");
         } catch (Exception ignored) {
         }
-        rescan.setOnClickListener(v -> {
-            rescan.setEnabled(false);
-            rescan.setText("Scanning…");
-            Toast.makeText(requireContext(), "Library rescan requested", Toast.LENGTH_SHORT).show();
-            rescan.postDelayed(() -> {
-                if (isAdded()) {
+        // B4: real full MediaStore rescan with progress
+        try {
+            var coord = HeartBeatzApp.container(requireContext()).libraryScanCoordinator();
+            coord.getState().observe(getViewLifecycleOwner(), st -> {
+                if (!isAdded()) return;
+                if (st == com.giga.tech1000.heartbeatz.architecture.library.LibraryScanCoordinator.State.RUNNING) {
+                    rescan.setEnabled(false);
+                    rescan.setText("Scanning…");
+                } else {
                     rescan.setEnabled(true);
                     rescan.setText("Rescan Library");
                 }
-            }, 1500);
+            });
+            coord.getMessage().observe(getViewLifecycleOwner(), msg -> {
+                if (msg != null && !msg.isEmpty() && isAdded()) {
+                    stats.setText(msg);
+                }
+            });
+            Integer cached = null;
+            try {
+                var map = HeartBeatzApp.container(requireContext()).libraryCatalog().getCachedSongs();
+                if (map != null) stats.setText(map.size() + " local tracks indexed");
+            } catch (Exception ignored) {}
+        } catch (Exception e) {
+            stats.setText("Local library");
+        }
+
+        rescan.setOnClickListener(v -> {
+            try {
+                var container = HeartBeatzApp.container(requireContext());
+                var scanner = container.requireUiThread().getScannerManager();
+                boolean started = container.libraryScanCoordinator().requestFullRescan(scanner);
+                if (!started) {
+                    Toast.makeText(requireContext(), "Scan already running or scanner busy", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception e) {
+                Toast.makeText(requireContext(), "Could not start rescan: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
         });
+
+        View openShelf = view.findViewById(R.id.btn_open_free_shelf);
+        if (openShelf != null) {
+            openShelf.setOnClickListener(v -> {
+                close();
+                com.giga.tech1000.heartbeatz.ui.chrome.SecondaryScreenNavigator
+                        .openFreeShelf(requireActivity());
+            });
+        }
+
+        // P1: ignore short clips — applied in MediaStore SQL on next scan
+        MaterialSwitch ignoreShort = view.findViewById(R.id.switch_ignore_short);
+        if (ignoreShort != null) {
+            com.giga.tech1000.media_player.scanners.LibraryScanPrefs scanPrefs =
+                    new com.giga.tech1000.media_player.scanners.LibraryScanPrefs(requireContext());
+            ignoreShort.setChecked(scanPrefs.isIgnoreShortEnabled());
+            ignoreShort.setOnCheckedChangeListener((button, checked) -> {
+                scanPrefs.setIgnoreShortEnabled(checked);
+                Toast.makeText(
+                        requireContext(),
+                        checked
+                                ? "Short audio (<30s) will be skipped on next rescan"
+                                : "Short audio included on next rescan",
+                        Toast.LENGTH_SHORT).show();
+            });
+        }
     }
 
     private void bindTheme(View view) {
@@ -231,6 +327,11 @@ public class FragmentSettings extends Fragment {
 
     /** Open settings above Home/Party content (player panels stay elevated). */
     public static void open(@NonNull androidx.fragment.app.FragmentActivity activity) {
+        com.giga.tech1000.heartbeatz.ui.chrome.SecondaryScreenNavigator.openSettings(activity);
+    }
+
+    /** @deprecated use {@link #open(androidx.fragment.app.FragmentActivity)} */
+    private static void openLegacy(@NonNull androidx.fragment.app.FragmentActivity activity) {
         androidx.fragment.app.FragmentManager fm = activity.getSupportFragmentManager();
         if (fm.findFragmentByTag(TAG) != null) {
             return;

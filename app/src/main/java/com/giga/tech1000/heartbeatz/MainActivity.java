@@ -208,7 +208,7 @@ public class MainActivity extends AppCompatActivity implements DrawerController 
         Song song = new Song();
         try {
             int id = Integer.parseInt(sync.mediaId);
-            java.util.TreeMap<Integer, Song> cached = com.giga.tech1000.media_player.repository.SongRepository.getInstance().getCachedSongs();
+            java.util.TreeMap<Integer, Song> cached = HeartBeatzApp.container(this).libraryCatalog().getCachedSongs();
             if (cached != null && cached.containsKey(id)) {
                 return cached.get(id);
             }

@@ -27,7 +27,31 @@ c.playbackRepositoryOrNull();
 - `PartyPresenceStore` — `/presence` only
 - `EnhancedFirebasePartyHostRepository` — membership/discovery (to be split further later)
 
+## Library catalog
+
+- `AppContainer` creates `SongRepository` and calls `SongRepository.install(...)` at construction.
+- App code: `HeartBeatzApp.container(ctx).libraryCatalog()`.
+- `media_player` may still call `SongRepository.getInstance()` — that is the **same** installed instance, not a second singleton.
+- Fallback construction only if install was skipped (tests).
+
 ## Remaining debt
 
-- `SongRepository.getInstance()` in media_player module (phase 2)
 - ViewHolders still reach UIThread via container (prefer PlaybackStateRepository LiveData later)
+- Prefer injecting `LibraryCatalog` into long-lived media_player types (PlaybackManager) in a later pass
+
+
+## Party firebase collaborators (backend weak-spot #1)
+
+`EnhancedFirebasePartyHostRepository` is a **façade** implementing `PartyHostRepository`.
+Work is split under `architecture.party.firebase`:
+
+| Type | Responsibility |
+|------|----------------|
+| `PartyNetworkMonitor` | ConnectivityManager callbacks + LiveData |
+| `PartyDiscoveryController` | `/parties` child listener + discovered list |
+| `PartyMemberRoster` | `/members` listener + display-name roster |
+| `PartyLocalNetworkInfo` | Local IP + secret port helpers |
+| `PartyFirebaseSessionModel` | RTDB session DTO for members |
+| `PartyPresenceStore` | `/presence` writes (existing) |
+
+Hosting, join/leave, kick, transfer-host, and party document ValueEventListener stay on the façade until a further host-session extract.

@@ -16,6 +16,10 @@ import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.media3.common.util.UnstableApi;
 
+import com.giga.tech1000.heartbeatz.architecture.audio.EqOutputProfileStore;
+import com.giga.tech1000.heartbeatz.architecture.audio.EqOutputRoute;
+import com.giga.tech1000.heartbeatz.architecture.audio.EqOutputRouteMonitor;
+import com.giga.tech1000.heartbeatz.architecture.audio.EqSignatureProfile;
 import com.giga.tech1000.heartbeatz.architecture.repositories.PlaybackStateRepository;
 import com.giga.tech1000.heartbeatz.ui.UIThread;
 import com.giga.tech1000.media_player.engine.AudioEngine;
@@ -50,6 +54,17 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
     private final PlaybackStateRepository playbackState;
     private AudioEngine audioEngine;
     private final PresetManager presetManager;
+    private final EqOutputProfileStore outputProfileStore;
+    private final EqOutputRouteMonitor outputRouteMonitor;
+    private final MutableLiveData<EqOutputRoute> activeOutputRoute =
+            new MutableLiveData<>(EqOutputRoute.SPEAKER);
+    private final MutableLiveData<String> activeOutputLabel =
+            new MutableLiveData<>("Phone speaker");
+    private final MutableLiveData<String> activeSignatureName =
+            new MutableLiveData<>("Flat");
+    /** Suppress save-while-loading when route switches. */
+    private boolean suppressOutputSave;
+    private boolean routeMonitorStarted;
 
     // Equalizer state - Enhanced for parametric EQ
     private final MutableLiveData<Boolean> equalizerEnabled = new MutableLiveData<>(false);
@@ -102,12 +117,15 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
         }
         this.playbackState = repo;
         this.presetManager = new PresetManager(application);
+        this.outputProfileStore = new EqOutputProfileStore(application);
+        this.outputRouteMonitor = new EqOutputRouteMonitor(application);
         // Initialize with default parametric bands
         initializeParametricBands();
         // Load the default preset (flat) as current
         loadDefaultPreset();
         // Try to load last state from SharedPreferences
         loadStateFromSharedPreferences();
+        startOutputRouteMonitoring();
     }
 
     /**
@@ -120,12 +138,165 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
         this.playbackState = playbackStateRepo;
         this.audioEngine = audioEngineInstance;
         this.presetManager = new PresetManager(application);
+        this.outputProfileStore = new EqOutputProfileStore(application);
+        this.outputRouteMonitor = new EqOutputRouteMonitor(application);
         // Initialize with default parametric bands
         initializeParametricBands();
         // Load the default preset (flat) as current
         loadDefaultPreset();
         // Try to load last state from SharedPreferences
         loadStateFromSharedPreferences();
+        startOutputRouteMonitoring();
+    }
+
+    @NonNull
+    public LiveData<EqOutputRoute> getActiveOutputRoute() {
+        return activeOutputRoute;
+    }
+
+    @NonNull
+    public LiveData<String> getActiveOutputLabel() {
+        return activeOutputLabel;
+    }
+
+    @NonNull
+    public LiveData<String> getActiveSignatureName() {
+        return activeSignatureName;
+    }
+
+    /**
+     * One-tap signature profile (Flat / Bass / Night / Voice) with optional limiter.
+     */
+    public void applySignatureProfile(@NonNull EqSignatureProfile profile) {
+        ensureEngine();
+        float[] gains = profile.gainsDb;
+        // Align with AudioEngine / Sound_Engine center frequencies
+        float[] freqs = {
+                31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f
+        };
+        List<ParametricEQBand> bands = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            float g = i < gains.length ? gains[i] : 0f;
+            bands.add(new ParametricEQBand(i, freqs[i], g, 1.2f));
+        }
+        Preset preset = new Preset();
+        preset.setName(profile.displayName);
+        preset.setCategory("Signature");
+        preset.setEqBands(bands);
+        preset.setLimiterEnabled(profile.preferLimiter);
+        if (profile.preferLimiter) {
+            // Soft ceiling so aggressive Bass/Night curves do not hard-clip
+            preset.setLimiterThreshold(-1.2f);
+        }
+        // Force EQ master on before setPreset so gains reach native DSP
+        equalizerEnabled.setValue(true);
+        setPreset(preset);
+        if (audioEngine != null) {
+            audioEngine.enableEqualizer(true);
+            if (profile.preferLimiter) {
+                audioEngine.setLimiterEnabled(true);
+                audioEngine.setLimiterThreshold(-1.2f);
+                try {
+                    audioEngine.setLimiterRelease(80f);
+                } catch (Exception ignored) { }
+            } else if (profile == EqSignatureProfile.FLAT) {
+                // Flat: leave limiter as user set; do not force off
+            }
+            // Final hard push so engine recreate races cannot leave silent EQ
+            pushAllBandsToEngine();
+            audioEngine.reapplyAllToDsp();
+        }
+        activeSignatureName.setValue(profile.displayName);
+        persistCurrentOutputProfile();
+        saveStateToSharedPreferences();
+        Log.i(TAG, "signature profile=" + profile.displayName
+                + " limiter=" + profile.preferLimiter
+                + " gains0=" + (gains.length > 0 ? gains[0] : 0));
+    }
+
+    /** Call when user finishes adjusting bands so the curve sticks to this output. */
+    public void persistCurrentOutputProfile() {
+        if (suppressOutputSave) return;
+        EqOutputRoute route = activeOutputRoute.getValue();
+        if (route == null) route = EqOutputRoute.SPEAKER;
+        String suffix = outputRouteMonitor.getCurrentDeviceSuffix();
+        float[] gains = currentGainsDb();
+        String name = activeSignatureName.getValue();
+        if (name == null) name = "Custom";
+        boolean eqOn = Boolean.TRUE.equals(equalizerEnabled.getValue());
+        boolean lim = Boolean.TRUE.equals(limiterEnabled.getValue());
+        outputProfileStore.save(route, suffix, name, gains, eqOn, lim);
+    }
+
+    private void startOutputRouteMonitoring() {
+        if (routeMonitorStarted) return;
+        routeMonitorStarted = true;
+        outputRouteMonitor.addListener((route, suffix, displayName) -> {
+            // Save previous route curve before switching
+            if (!suppressOutputSave) {
+                persistCurrentOutputProfile();
+            }
+            activeOutputRoute.postValue(route);
+            activeOutputLabel.postValue(displayName != null ? displayName : route.label);
+            loadProfileForRoute(route, suffix);
+        });
+        outputRouteMonitor.start();
+    }
+
+    private void loadProfileForRoute(@NonNull EqOutputRoute route, @Nullable String suffix) {
+        EqOutputProfileStore.Snapshot snap = outputProfileStore.load(route, suffix);
+        suppressOutputSave = true;
+        try {
+            if (snap == null) {
+                // First time on this output — Flat + EQ on
+                applySignatureProfile(EqSignatureProfile.FLAT);
+                return;
+            }
+            float[] freqs = {
+                    31.5f, 63f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f
+            };
+            List<ParametricEQBand> bands = new ArrayList<>();
+            for (int i = 0; i < 10; i++) {
+                float g = i < snap.gainsDb.length ? snap.gainsDb[i] : 0f;
+                bands.add(new ParametricEQBand(i, freqs[i], g, 1.4f));
+            }
+            Preset preset = new Preset();
+            preset.setName(snap.profileName);
+            preset.setCategory("Per-output");
+            preset.setEqBands(bands);
+            preset.setLimiterEnabled(snap.limiterEnabled);
+            setPreset(preset);
+            equalizerEnabled.setValue(snap.eqEnabled);
+            if (audioEngine != null) {
+                audioEngine.enableEqualizer(snap.eqEnabled);
+            }
+            activeSignatureName.setValue(snap.profileName);
+            Log.i(TAG, "loaded output profile route=" + route.key
+                    + " name=" + snap.profileName);
+        } finally {
+            suppressOutputSave = false;
+        }
+    }
+
+    @NonNull
+    private float[] currentGainsDb() {
+        float[] gains = new float[10];
+        List<ParametricEQBand> bands = eqBands.getValue();
+        if (bands != null) {
+            for (int i = 0; i < Math.min(10, bands.size()); i++) {
+                gains[i] = bands.get(i).getGainDb();
+            }
+        }
+        return gains;
+    }
+
+    @Override
+    protected void onCleared() {
+        super.onCleared();
+        try {
+            persistCurrentOutputProfile();
+            outputRouteMonitor.stop();
+        } catch (Exception ignored) { }
     }
 
     public void setAudioEngine(AudioEngine audioEngine) {
@@ -148,6 +319,15 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
             audioEngine = new AudioEngine(0, getApplication());
             android.util.Log.i(TAG, "AudioEngine auto-created for EQ → SoundEngine");
         }
+        return audioEngine;
+    }
+
+    private void ensureEngine() {
+        requireEngine();
+    }
+
+    @Nullable
+    public AudioEngine getAudioEngineOrNull() {
         return audioEngine;
     }
 
@@ -1000,15 +1180,18 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
      */
     private void applyParametricBandsToHardwareFromList(List<ParametricEQBand> bands) {
         if (audioEngine == null || bands == null) return;
-
-        // Convert parametric bands to fixed-band equalizer gains and apply
-        short[] fixedBandGains = convertParametricToFixedBands(bands);
-        if (fixedBandGains != null) {
-            short bandCount = audioEngine.getNumberOfBands();
-            int bandsToApply = Math.min(bandCount, fixedBandGains.length);
-            for (int i = 0; i < bandsToApply; i++) {
-                audioEngine.setEqualizerBandLevel((short) i, fixedBandGains[i]);
-            }
+        // Apply parametric bands directly to DSPark (no fixed-band conversion loss).
+        boolean masterOn = Boolean.TRUE.equals(equalizerEnabled.getValue());
+        audioEngine.enableEqualizer(masterOn || !bands.isEmpty());
+        int n = Math.min(10, bands.size());
+        for (int i = 0; i < n; i++) {
+            ParametricEQBand b = bands.get(i);
+            if (b == null) continue;
+            float freq = b.getFrequencyHz() > 0 ? b.getFrequencyHz() : 0f;
+            float q = b.getQFactor() > 0 ? b.getQFactor() : 1.0f;
+            audioEngine.setParametricEqualizerBand(
+                    i, freq > 0 ? freq : 31.5f * (float) Math.pow(2, i),
+                    b.getGainDb(), q, true);
         }
     }
 

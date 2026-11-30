@@ -68,7 +68,34 @@
           ".read": "auth != null",
           "$itemId": {
             ".read": "auth != null",
+            // Host: full control. Guest: create pending suggestions only (own uid).
+            ".write": "auth != null && (
+              root.child('parties').child($partyId).child('ownerId').val() == auth.uid
+              || (
+                !data.exists()
+                && newData.child('suggestedByUid').val() == auth.uid
+                && newData.child('status').val() == 'pending'
+                && root.child('parties').child($partyId).child('members').child(auth.uid).exists()
+              )
+            )"
+          }
+        },
+
+        "venue": {
+          ".read": "auth != null",
+          ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() == auth.uid"
+        },
+
+        "live_lock": {
+          ".read": "auth != null",
+          "session": {
             ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() == auth.uid"
+          },
+          "signal": {
+            ".write": "auth != null",
+            "$msgId": {
+              ".validate": "newData.hasChildren(['from','type']) && newData.child('from').val() == auth.uid"
+            }
           }
         },
 

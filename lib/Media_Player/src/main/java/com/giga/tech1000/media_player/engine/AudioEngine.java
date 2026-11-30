@@ -17,10 +17,13 @@ public final class AudioEngine {
     private static final float[] CENTER_FREQS_HZ = {
             31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f
     };
-    private static final float DEFAULT_Q = 0.707f;
-    /** Band level range in millibels (compatible with old audiofx-style API). */
-    private static final short MIN_BAND_MB = -1500;
-    private static final short MAX_BAND_MB = 1500;
+    private static final float DEFAULT_Q = 1.0f;
+    /**
+     * Band level range in millibels (±18 dB). Wide enough for signature Bass/Night/Voice
+     * curves without clipping the intended shape.
+     */
+    private static final short MIN_BAND_MB = -1800;
+    private static final short MAX_BAND_MB = 1800;
 
     private final Context context;
 
@@ -136,7 +139,9 @@ public final class AudioEngine {
         SoundEngine dsp = getDspEngine();
         if (dsp == null || band < 0 || band >= NUM_BANDS) return;
         boolean on = equalizerEnabled && bandEnabled[band];
-        dsp.setEqualizerBand(band, CENTER_FREQS_HZ[band], mbToDb(bandLevelsMb[band]), DEFAULT_Q, on);
+        float freq = bandFreqHz[band] > 0 ? bandFreqHz[band] : CENTER_FREQS_HZ[band];
+        float q = bandQ[band] > 0 ? bandQ[band] : DEFAULT_Q;
+        dsp.setEqualizerBand(band, freq, mbToDb(bandLevelsMb[band]), q, on);
     }
 
     private void applyAllEqBandsToDsp() {

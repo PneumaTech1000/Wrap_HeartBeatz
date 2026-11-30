@@ -15,6 +15,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import com.giga.tech1000.heartbeatz.architecture.party.PartyLog;
+import com.giga.tech1000.heartbeatz.architecture.party.PartyFailureCode;
+import com.giga.tech1000.heartbeatz.architecture.party.PartyFailureReporter;
 /**
  * Host-side: upload local file → object storage → report progress on main thread.
  */
@@ -73,6 +75,8 @@ public final class PartyTrackUploader {
                         fraction -> post(new Status(State.UPLOADING, fraction, null, null)));
                 post(new Status(State.SUCCESS, 1f, obj, null));
             } catch (Exception e) {
+                PartyFailureReporter.get().hard(PartyFailureCode.MEDIA_UPLOAD,
+                        "PartyTrackUploader", "upload failed", e);
                 PartyLog.e("PartyTrackUploader", "upload failed", e);
                 post(new Status(State.ERROR, 0f, null, e.getMessage() != null ? e.getMessage() : "upload failed"));
             }

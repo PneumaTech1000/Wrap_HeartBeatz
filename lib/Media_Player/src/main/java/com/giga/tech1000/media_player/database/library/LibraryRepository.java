@@ -35,6 +35,7 @@ import com.giga.tech1000.media_player.models.extended_models.DefaultPlaylists;
 import com.giga.tech1000.media_player.models.extended_models.FavoriteEntity;
 import com.giga.tech1000.media_player.scanners.LibraryScanner;
 import com.giga.tech1000.media_player.utils.DiffResult;
+import com.giga.tech1000.media_player.utils.LibrarySongDiff;
 import com.giga.tech1000.media_player.utils.enums.FavoriteType;
 
 import android.graphics.Bitmap;
@@ -144,39 +145,34 @@ public class LibraryRepository {
     public void diffUpdateSongs(@NonNull List<Song> deviceSongs, @Nullable Set<Long> allValidIds, @NonNull Consumer<DiffResult> onComplete) {
 
         executor.execute(() -> {
-            List<Long> newIds = new ArrayList<>();
-            List<Long> updatedIds = new ArrayList<>();
-            List<Long> deletedIds = new ArrayList<>();
-
             List<Song> dbSongs = dao.getAllSongsSync();
+            DiffResult result = LibrarySongDiff.compute(dbSongs, deviceSongs, allValidIds);
+
             Map<Long, Song> dbMap = new HashMap<>();
-
-            for (Song s : dbSongs) dbMap.put(s.getId(), s);
-
-            // 1. Process changed/new songs
-            for (Song deviceSong : deviceSongs) {
-                Song dbSong = dbMap.get(deviceSong.getId());
-                if (dbSong == null) {
-                    newIds.add(deviceSong.getId());
-                    dao.insertSong(deviceSong);
-                } else if (!dbSong.semanticEquals(deviceSong)) {
-                    updatedIds.add(deviceSong.getId());
-                    dao.updateSong(deviceSong);
-                }
+            for (Song s : dbSongs) {
+                if (s != null) dbMap.put(s.getId(), s);
             }
 
-            // 2. Process deletions
-            if (allValidIds != null) {
-                // If we have a full set of valid IDs, any song in DB NOT in that set is deleted
-                for (Song dbSong : dbSongs) {
-                    if (!allValidIds.contains(dbSong.getId())) {
-                        deletedIds.add(dbSong.getId());
-                        dao.deleteSongsById(dbSong.getId());
+            // Apply classification to Room
+            for (Long id : result.newSongIds) {
+                for (Song deviceSong : deviceSongs) {
+                    if (deviceSong != null && deviceSong.getId() == id) {
+                        dao.insertSong(deviceSong);
+                        break;
                     }
                 }
             }
-
-            DiffResult result = new DiffResult(newIds, updatedIds, deletedIds);
+            for (Long id : result.updatedSongIds) {
+                for (Song deviceSong : deviceSongs) {
+                    if (deviceSong != null && deviceSong.getId() == id) {
+                        dao.updateSong(deviceSong);
+                        break;
+                    }
+                }
+            }
+            for (Long id : result.deletedSongIds) {
+                dao.deleteSongsById(id);
+            }
             MAIN.post(() -> onComplete.accept(result));
         });
     }
@@ -832,19 +828,31 @@ public class LibraryRepository {
 
     public static List<Folder> extractFolders(List<Song> songs) {
         Map<Long, Folder> map = new HashMap<>();
+        if (songs == null) return new ArrayList<>();
 
         for (Song s : songs) {
-            if (s.folderId == 0 || s.folder == null) continue;
+            if (s == null) continue;
+            String path = s.folder;
+            if (path == null || path.isEmpty()) {
+                path = com.giga.tech1000.media_player.scanners.LibraryScanner.UNKNOWN_FOLDER_PATH;
+            }
+            long key = path.hashCode();
 
-            Folder folder = map.get(s.folderId);
+            Folder folder = map.get(key);
             if (folder == null) {
-                String name = s.folder.lastIndexOf('/') >= 0
-                        ? s.folder.substring(s.folder.lastIndexOf('/') + 1)
-                        : s.folder;
-                folder = new Folder(name, s.folder);
-                folder.setId(s.folderId);
+                String name;
+                if (com.giga.tech1000.media_player.scanners.LibraryScanner.UNKNOWN_FOLDER_PATH.equals(path)) {
+                    name = "Unknown location";
+                } else {
+                    int slash = path.lastIndexOf('/');
+                    name = slash >= 0 && slash < path.length() - 1
+                            ? path.substring(slash + 1)
+                            : path;
+                }
+                folder = new Folder(name, path);
+                folder.setId(key);
                 folder.setSongCount(1);
-                map.put(s.folderId, folder);
+                map.put(key, folder);
             } else {
                 folder.setSongCount(folder.getSongCount() + 1);
             }

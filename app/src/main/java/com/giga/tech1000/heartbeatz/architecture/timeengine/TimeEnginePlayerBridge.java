@@ -14,14 +14,21 @@ import androidx.lifecycle.MutableLiveData;
 import com.giga.tech1000.heartbeatz.architecture.repositories.PlaybackStateRepository;
 
 import com.giga.tech1000.heartbeatz.architecture.party.PartyLog;
+import com.giga.tech1000.heartbeatz.architecture.party.PartyFailureCode;
+import com.giga.tech1000.heartbeatz.architecture.party.PartyFailureReporter;
+import com.giga.tech1000.heartbeatz.architecture.party.playhead.GuestPlayheadExecutor;
+import com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority;
+
 /**
  * Guest player bridge: BUFFER → ARMED (muted) → LOCKED (audible).
  * <p>
- * Join mid-track: seek to ideal, <b>wait</b> until player position is near ideal,
- * then release. Never thrash ARMED↔STALE while still loading/seeking.
+ * <b>Sole Media3 commander for Standard Party guests</b> ({@code PLAYHEAD_AUTHORITY.md}).
+ * Transport goes through guarded helpers that consult {@link PartyPlayheadAuthority}.
+ * <p>
+ * Join mid-track: seek to ideal, wait until near ideal, then release.
  * Lag after lock → STALE (silent) → re-arm once, not every packet.
  */
-public final class TimeEnginePlayerBridge {
+public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
     private static final long ARM_POLL_MS = 80L;
     /** Sparse correction — fewer seeks = less distortion / heat. */
     private static final long CORRECT_INTERVAL_MS = 1_500L;
@@ -136,6 +143,16 @@ public final class TimeEnginePlayerBridge {
         this.engine = engine;
     }
 
+    @Override
+    public void bindPlayback(@Nullable PlaybackStateRepository repo) {
+        attachPlayback(repo);
+    }
+
+    @Override
+    public void unbindPlayback() {
+        attachPlayback(null);
+    }
+
     public void attachPlayback(@Nullable PlaybackStateRepository repo) {
         this.playback = repo;
     }
@@ -187,6 +204,7 @@ public final class TimeEnginePlayerBridge {
     }
 
     @MainThread
+    @Override
     public void onAnchor(@NonNull TimeAnchor anchor) {
         if (!loopsActive) {
             loopsActive = true;
@@ -257,7 +275,7 @@ public final class TimeEnginePlayerBridge {
             // Host resumed while we were paused
             if (!safePlaying()) {
                 try {
-                    playback.play();
+                    guardedPlay();
                     PartyLog.i("TimeEnginePlayerBridge", "LOCKED resume play");
                 } catch (Exception e) {
                     PartyLog.w("TimeEnginePlayerBridge", "resume play failed: " + e.getMessage());
@@ -283,9 +301,9 @@ public final class TimeEnginePlayerBridge {
                     lastStaleMonoMs = now;
                     try {
                         long ideal = engine.idealTrackPositionMs();
-                        if (ideal >= 0) playback.seekTo(ideal);
-                        playback.setPlaybackSpeed(1.0f);
-                        playback.play();
+                        if (ideal >= 0) guardedSeek(ideal);
+                        guardedSpeed(1.0f);
+                        guardedPlay();
                         lockedSinceMonoMs = now;
                         engine.setPhase(TimeEnginePhase.LOCKED);
                         main.removeCallbacks(correctLoop);
@@ -381,8 +399,8 @@ public final class TimeEnginePlayerBridge {
         long sinceSeek = now - lastArmSeekMonoMs;
         if (sinceSeek >= ARM_SEEK_COOLDOWN_MS) {
             try {
-                playback.seekTo(ideal);
-                playback.setPlaybackSpeed(1.0f);
+                guardedSeek(ideal);
+                guardedSpeed(1.0f);
                 lastArmSeekMonoMs = now;
                 engine.markSeekApplied();
             } catch (Exception e) {
@@ -448,7 +466,7 @@ public final class TimeEnginePlayerBridge {
                     if (a.durationMs > 0) {
                         seekTo = Math.min(seekTo, a.durationMs);
                     }
-                    playback.seekTo(Math.max(0L, seekTo));
+                    guardedSeek(Math.max(0L, seekTo));
                     lastArmSeekMonoMs = now;
                     engine.markSeekApplied();
                     PartyLog.d("TimeEnginePlayerBridge", "arm seek local=" + local + " → " + seekTo
@@ -480,12 +498,12 @@ public final class TimeEnginePlayerBridge {
             // Only seek if clearly off; avoid double-seek click at unlock
             long local = safePos();
             if (ideal >= 0 && (local <= 0 || Math.abs(local - ideal) > 400L)) {
-                playback.seekTo(ideal);
+                guardedSeek(ideal);
                 lastArmSeekMonoMs = SystemClock.elapsedRealtime();
             }
-            playback.setPlaybackSpeed(1.0f);
+            guardedSpeed(1.0f);
             lastAppliedRate = 1.0f;
-            playback.play();
+            guardedPlay();
         } catch (Exception e) {
             PartyLog.e("TimeEnginePlayerBridge", "release play failed", e);
             releasePosted = false;
@@ -671,9 +689,12 @@ public final class TimeEnginePlayerBridge {
             case TRANSPORT:
                 if (lastAppliedRate != 1.0f) {
                     try {
-                        playback.setPlaybackSpeed(1.0f);
+                        guardedSpeed(1.0f);
                         lastAppliedRate = 1.0f;
-                    } catch (Exception ignored) { }
+                    } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "playback probe failed", e);
+        }
                 }
                 if (a.isPlaying) ensurePlayingOnce(now);
                 break;
@@ -682,10 +703,10 @@ public final class TimeEnginePlayerBridge {
                 // Rare: only on large drift. Stay LOCKED — no mute/re-buffer.
                 try {
                     if (c.idealPositionMs >= 0) {
-                        playback.seekTo(c.idealPositionMs);
+                        guardedSeek(c.idealPositionMs);
                         engine.markSeekApplied();
                     }
-                    playback.setPlaybackSpeed(1.0f);
+                    guardedSpeed(1.0f);
                     lastAppliedRate = 1.0f;
                     ensurePlayingOnce(now);
                     PartyLog.i("TimeEnginePlayerBridge", "in-place seek drift=" + c.driftMs
@@ -703,12 +724,15 @@ public final class TimeEnginePlayerBridge {
                         && Math.abs(local - liveIdeal) > HARD_DRIFT_HINT_MS
                         && (now - lastPlayRequestMonoMs) >= 5_000L) {
                     try {
-                        playback.seekTo(liveIdeal);
+                        guardedSeek(liveIdeal);
                         engine.markSeekApplied();
                         lastPlayRequestMonoMs = now;
                         PartyLog.i("SET", "soft recover seek liveIdeal=" + liveIdeal
                                 + " localWas=" + local);
-                    } catch (Exception ignored) { }
+                    } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "playback probe failed", e);
+        }
                 } else {
                     PartyLog.d("SET", "stale-path free-run local=" + local
                             + " liveIdeal=" + liveIdeal);
@@ -728,19 +752,25 @@ public final class TimeEnginePlayerBridge {
         if (nowMono - lastPlayRequestMonoMs < PLAY_REQUEST_COOLDOWN_MS) return;
         try {
             if (!playback.isPlayingSync()) {
-                playback.play();
+                guardedPlay();
                 lastPlayRequestMonoMs = nowMono;
             }
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "playback probe failed", e);
+        }
     }
 
     private void forceSilent() {
         if (playback == null) return;
         try {
-            playback.pause();
-            playback.setPlaybackSpeed(1.0f);
+            guardedPause();
+            guardedSpeed(1.0f);
             lastPlayRequestMonoMs = 0;
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "playback probe failed", e);
+        }
     }
 
     private long safePos() {
@@ -779,4 +809,65 @@ public final class TimeEnginePlayerBridge {
     public boolean shouldOutputAudio() {
         return engine.shouldOutputAudio();
     }
+    // ── Playhead authority gates (Standard SET only) ─────────────────────
+
+    private boolean transportAllowed() {
+        return PartyPlayheadAuthority.get().allowsGuestSetMedia3Transport();
+    }
+
+    private void guardedSeek(long positionMs) {
+        if (!transportAllowed() || playback == null) {
+            if (!transportAllowed()) {
+                PartyLog.d("TimeEnginePlayerBridge", "seek blocked mode="
+                        + PartyPlayheadAuthority.get().mode());
+            }
+            return;
+        }
+        try {
+            playback.seekTo(positionMs);
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "seek to " + positionMs, e);
+        }
+    }
+
+    private void guardedPlay() {
+        if (!transportAllowed() || playback == null) return;
+        try {
+            if (!playback.isPlayingSync()) {
+                playback.play();
+            }
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "play", e);
+        }
+    }
+
+    private void guardedPause() {
+        if (!transportAllowed() || playback == null) return;
+        try {
+            playback.pause();
+            playback.setPlaybackSpeed(1.0f);
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "pause", e);
+        }
+    }
+
+    private void guardedSpeed(float rate) {
+        if (!transportAllowed() || playback == null) return;
+        try {
+            playback.setPlaybackSpeed(rate);
+        } catch (Exception e) {
+            PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
+                    "TimeEnginePlayerBridge", "setPlaybackSpeed " + rate, e);
+        }
+    }
+
+    @Override
+    public void stop() {
+        reset();
+    }
+
+
 }
