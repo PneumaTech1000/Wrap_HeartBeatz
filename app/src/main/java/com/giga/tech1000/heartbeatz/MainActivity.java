@@ -187,10 +187,11 @@ public class MainActivity extends AppCompatActivity implements DrawerController 
     @Override
     public void onConfigurationChanged(@NonNull android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // uiMode theme toggle: do NOT recreate activity — prevents mini-player expand / panel jumps
+        // Only uiMode is listed in the manifest. Orientation / density changes recreate
+        // the Activity so layouts and resources stay correct. Theme toggles stay in-process
+        // to avoid mini-player / panel jump regressions.
         android.util.Log.d("MainActivity", "onConfigurationChanged uiMode="
                 + (newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK));
-        // Re-apply window background / status bar for new theme colors
         try {
             int surface = com.google.android.material.color.MaterialColors.getColor(
                     this, com.google.android.material.R.attr.colorSurface, android.graphics.Color.BLACK);
