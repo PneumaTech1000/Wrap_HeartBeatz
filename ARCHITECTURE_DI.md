@@ -55,3 +55,16 @@ Work is split under `architecture.party.firebase`:
 | `PartyPresenceStore` | `/presence` writes (existing) |
 
 Hosting, join/leave, kick, transfer-host, and party document ValueEventListener stay on the façade until a further host-session extract.
+
+
+## God-class policy (backend weak-spot #6)
+
+Prefer extraction over growing existing types:
+
+| Extracted | From | Responsibility |
+|-----------|------|----------------|
+| `HostSetPublisher` | `PartyLiveBridge` | Host SET heartbeat / epoch / schedule publish |
+| `GuestSyncMetrics` | `PartyLiveBridge` | Guest ideal + quality hysteresis |
+| `EqDspApplicator` | `EqualizerViewModel` | AudioEngine push for EQ + effects |
+
+Rule of thumb: new party/EQ rules land in a collaborator, not another 200 lines on the façade.

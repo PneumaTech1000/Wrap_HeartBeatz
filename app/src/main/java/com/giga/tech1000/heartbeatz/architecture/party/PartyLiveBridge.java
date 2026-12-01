@@ -62,6 +62,8 @@ public final class PartyLiveBridge {
     private final TimeEngine timeEngine = new TimeEngine();
     private final TimeEnginePlayerBridge playerBridge = new TimeEnginePlayerBridge(timeEngine);
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final HostSetPublisher hostPublisher;
+    private final GuestSyncMetrics guestMetrics = new GuestSyncMetrics();
 
     @Nullable private PlaybackStateRepository playback;
     @Nullable private String activePartyId;
@@ -74,16 +76,6 @@ public final class PartyLiveBridge {
     @Nullable private String lastArtist;
     @Nullable private String lastAlbum;
 
-    private long lastPublishedPos = -1;
-    private boolean lastPublishedPlaying;
-    private long lastPublishMonoMs;
-    /** Bump scheduleId on track / pause / play / seek — not on quiet re-anchor. */
-    private long forceScheduleId;
-    /** Last epoch written (heartbeats reuse; force events replace). */
-    private long lastEpochMediaMs = -1L;
-    private long lastEpochServerMs = -1L;
-    /** Mono time of last force-epoch write (re-anchor clock). */
-    private long lastForceEpochMonoMs;
     /**
      * While true, ignore song LiveData (cloud handoff posts a synthetic Song
      * and must not trigger another upload).
@@ -98,9 +90,7 @@ public final class PartyLiveBridge {
 
     private final MutableLiveData<PartyPlaybackSync> latestSync = new MutableLiveData<>(null);
     private final MutableLiveData<Boolean> guestLockedUi = new MutableLiveData<>(false);
-    private final MutableLiveData<Long> idealPositionLive = new MutableLiveData<>(0L);
-    private final MutableLiveData<PartySyncQuality> syncQualityLive =
-            new MutableLiveData<>(PartySyncQuality.UNKNOWN);
+    // ideal + sync quality owned by GuestSyncMetrics
 
     @Nullable private Observer<Song> songObserver;
     @Nullable private Observer<Boolean> playingObserver;
@@ -133,6 +123,10 @@ public final class PartyLiveBridge {
         this.venueCoordinator = venueCoordinator;
         this.venueResolver = venueResolver;
         this.liveLockManager = liveLockManager;
+        this.hostPublisher = new HostSetPublisher((partyId, sync) -> {
+            latestSync.postValue(sync);
+            syncRepo.publishHostSync(partyId, sync);
+        });
     }
 
     @NonNull
@@ -173,7 +167,7 @@ public final class PartyLiveBridge {
 
     @NonNull
     public LiveData<Long> getIdealPosition() {
-        return idealPositionLive;
+        return guestMetrics.getIdealPosition();
     }
 
     @NonNull
@@ -184,7 +178,7 @@ public final class PartyLiveBridge {
     /** Guest sync quality for UI chip (tight / soft / drifting). */
     @NonNull
     public LiveData<PartySyncQuality> getSyncQuality() {
-        return syncQualityLive;
+        return guestMetrics.getSyncQuality();
     }
 
     /**
@@ -310,20 +304,14 @@ public final class PartyLiveBridge {
         lastTitle = null;
         lastArtist = null;
         lastAlbum = null;
-        forceScheduleId = 0;
-        lastEpochMediaMs = -1L;
-        lastEpochServerMs = -1L;
-        lastForceEpochMonoMs = 0;
+        hostPublisher.reset();
         suppressHostSongUpload = false;
         cloudHandoffTrackId = null;
-        lastPublishedPos = -1;
-        lastPublishMonoMs = 0;
         guestStickyMediaUrl = null;
         guestStickyObjectKey = null;
         guestLockedUi.postValue(false);
         latestSync.postValue(null);
-        idealPositionLive.postValue(0L);
-        syncQualityLive.postValue(PartySyncQuality.UNKNOWN);
+        guestMetrics.reset();
         com.giga.tech1000.heartbeatz.architecture.party.playhead.PartyPlayheadAuthority
                 .get().clearParty();
         PartyFailureReporter.get().clear();
@@ -444,7 +432,7 @@ public final class PartyLiveBridge {
             if (lastMediaUrl == null || !lastMediaUrl.equals(url)) return;
             boolean stillPlaying = playback.isPlayingSync();
             publishFullSync(stillPlaying, true, true);
-            lastForceEpochMonoMs = SystemClock.elapsedRealtime();
+            hostPublisher.markForceEpochNow();
         }, CLOUD_HANDOFF_SETTLE_MS);
     }
 
@@ -522,10 +510,7 @@ public final class PartyLiveBridge {
         if (trackChanged) {
             lastMediaUrl = null;
             lastObjectKey = null;
-            forceScheduleId = 0;
-            lastEpochMediaMs = -1L;
-            lastEpochServerMs = -1L;
-            lastForceEpochMonoMs = 0;
+            hostPublisher.reset();
             cloudHandoffTrackId = null;
             lastLocalFile = null;
             lastLanMediaUrl = null;
@@ -598,161 +583,82 @@ public final class PartyLiveBridge {
     /**
      * Heartbeat: quiet position publish, seek detection, or periodic epoch re-anchor.
      */
-    private void hostHeartbeatTick() {
-        if (!hosting || activePartyId == null || playback == null) return;
-        if (lastMediaUrl == null || lastMediaUrl.isEmpty()) return;
-
-        boolean playing = playback.isPlayingSync();
-        long pos = playback.getCurrentPositionSync();
-        long now = SystemClock.elapsedRealtime();
-
-        // Host scrub/seek while playing → new schedule + epoch (guests may re-arm)
-        if (playing && lastPublishedPos >= 0 && lastPublishMonoMs > 0) {
-            long wall = now - lastPublishMonoMs;
-            if (wall > 200L && wall < 8_000L) {
-                long expected = lastPublishedPos + wall;
-                long skew = Math.abs(pos - expected);
-                if (skew >= SEEK_DETECT_JUMP_MS) {
-                    PartyLog.i("SET", "hostSeekDetect skew=" + skew
-                            + " pos=" + pos + " expected≈" + expected);
-                    publishFullSync(playing, true, true);
-                    lastForceEpochMonoMs = now;
-                    return;
+    private HostSetPublisher.Snapshot hostSnapshot() {
+        final PlaybackStateRepository pb = playback;
+        final String mediaUrl = lastMediaUrl;
+        final String objectKey = lastObjectKey;
+        final String trackId = lastUploadedTrackId;
+        final String title = lastTitle;
+        final String artist = lastArtist;
+        final String album = lastAlbum;
+        String lan = lastLanMediaUrl;
+        if ((lan == null || lan.isEmpty()) && venueCoordinator != null && trackId != null) {
+            lan = venueCoordinator.lanTrackUrl(trackId);
+            if (lan != null) lastLanMediaUrl = lan;
+        }
+        final String lanFinal = lan;
+        return new HostSetPublisher.Snapshot() {
+            @Override public String mediaUrl() { return mediaUrl; }
+            @Override public String objectKey() { return objectKey; }
+            @Override public String trackId() { return trackId; }
+            @Override public String title() { return title; }
+            @Override public String artist() { return artist; }
+            @Override public String album() { return album; }
+            @Override public String lanMediaUrl() { return lanFinal; }
+            @Override public long positionMs() {
+                try { return pb != null ? pb.getCurrentPositionSync() : 0L; }
+                catch (Exception e) {
+                    PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                            "PartyLiveBridge", "position sample", e);
+                    return 0L;
                 }
             }
-        }
+            @Override public long durationMs() {
+                try { return pb != null ? pb.getCurrentDurationSync() : 0L; }
+                catch (Exception e) {
+                    PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
+                            "PartyLiveBridge", "duration sample", e);
+                    return 0L;
+                }
+            }
+            @Override public boolean isPlaying() {
+                try { return pb != null && pb.isPlayingSync(); }
+                catch (Exception e) { return false; }
+            }
+        };
+    }
 
-        // Periodic quiet re-anchor: new epochMedia/epochServer, same scheduleId
-        if (playing
-                && lastForceEpochMonoMs > 0
-                && (now - lastForceEpochMonoMs) >= REANCHOR_INTERVAL_MS) {
-            PartyLog.i("SET", "hostReanchor intervalMs=" + (now - lastForceEpochMonoMs));
-            publishFullSync(playing, true, false);
-            lastForceEpochMonoMs = now;
-            return;
-        }
-
-        publishPositionOnly(false);
+    private void hostHeartbeatTick() {
+        if (!hosting || activePartyId == null || playback == null) return;
+        hostPublisher.onHeartbeat(activePartyId, hostSnapshot());
     }
 
     private void publishPositionOnly(boolean forceTransport) {
         if (!hosting || activePartyId == null || playback == null) return;
-        if (lastMediaUrl == null || lastMediaUrl.isEmpty()) {
-            return;
-        }
-        boolean playing = playback.isPlayingSync();
-        long pos = playback.getCurrentPositionSync();
-        long now = SystemClock.elapsedRealtime();
-
-        if (!forceTransport) {
-            if (now - lastPublishMonoMs < MIN_PUBLISH_GAP_MS) {
-                return;
-            }
-            if (playing == lastPublishedPlaying && Math.abs(pos - lastPublishedPos) < 400) {
-                return;
-            }
-        }
-
-        // Play/pause/seek-class transport → force epoch + new scheduleId
-        if (forceTransport) {
-            publishFullSync(playing, true, true);
-            lastForceEpochMonoMs = now;
-            return;
-        }
-
-        // Quiet heartbeat — position only, sticky epoch
-        publishFullSync(playing, false, false);
+        hostPublisher.publishPositionOnly(activePartyId, hostSnapshot(), forceTransport);
     }
 
-    /**
-     * @param forceEpoch   write new epochMedia/epochServer (and sample server clock now)
-     * @param bumpSchedule new scheduleId so guests may re-arm (track / seek / play-pause)
-     */
     private void publishFullSync(boolean isPlaying, boolean forceEpoch, boolean bumpSchedule) {
         if (!hosting || activePartyId == null || playback == null) return;
-        if (lastMediaUrl == null || lastMediaUrl.isEmpty()) {
-            PartyLog.d("PartyLiveBridge", "skip publish — no mediaUrl yet");
-            return;
-        }
-
-        // Sample position and server clock as close together as possible
-        long pos = playback.getCurrentPositionSync();
-        long dur = 0;
-        try {
-            dur = playback.getCurrentDurationSync();
-        } catch (Exception e) {
-            PartyFailureReporter.get().soft(PartyFailureCode.SET_PUBLISH,
-                    "PartyLiveBridge", "SET/publish path failed", e);
-        }
-
-        boolean needEpoch = forceEpoch || forceScheduleId == 0;
-        long scheduleId;
-        if (needEpoch && bumpSchedule) {
-            scheduleId = PartyPlaybackSync.nextScheduleId();
-            forceScheduleId = scheduleId;
-        } else if (forceScheduleId == 0) {
-            scheduleId = PartyPlaybackSync.nextScheduleId();
-            forceScheduleId = scheduleId;
-            needEpoch = true;
-        } else {
-            scheduleId = forceScheduleId;
-        }
-
-        PartyPlaybackSync sync = PartyPlaybackSync.schedule(
-                lastObjectKey,
-                lastMediaUrl,
-                lastUploadedTrackId,
-                lastTitle,
-                lastArtist,
-                lastAlbum,
-                pos,
-                dur,
-                isPlaying,
-                scheduleId,
-                needEpoch,
-                lastEpochMediaMs,
-                lastEpochServerMs);
-        if (lastLanMediaUrl != null && !lastLanMediaUrl.isEmpty()) {
-            sync.lanMediaUrl = lastLanMediaUrl;
-        } else if (venueCoordinator != null && lastUploadedTrackId != null) {
-            String lan = venueCoordinator.lanTrackUrl(lastUploadedTrackId);
-            if (lan != null) {
-                lastLanMediaUrl = lan;
-                sync.lanMediaUrl = lan;
-            }
-        }
-
-        if (needEpoch) {
-            lastEpochMediaMs = sync.epochMediaMs;
-            lastEpochServerMs = sync.epochServerMs;
-            lastForceEpochMonoMs = SystemClock.elapsedRealtime();
-        }
-        lastPublishMonoMs = SystemClock.elapsedRealtime();
-        lastPublishedPos = pos;
-        lastPublishedPlaying = isPlaying;
-        latestSync.postValue(sync);
-        syncRepo.publishHostSync(activePartyId, sync);
-
-        PartyServerClock clock = PartyServerClock.get();
-        PartyLog.i("SET", "hostPub"
-                + " scheduleId=" + scheduleId
-                + " forceEpoch=" + needEpoch
-                + " bumpSched=" + bumpSchedule
-                + " playing=" + isPlaying
-                + " pos=" + pos
-                + " dur=" + dur
-                + " epochMedia=" + sync.epochMediaMs
-                + " epochServerEst=" + sync.epochServerMs
-                + " look=" + sync.lookaheadMs
-                + " targetPos=" + sync.targetPositionMs
-                + " clockReady=" + clock.isReady()
-                + " offsetMs=" + clock.getOffsetMs()
-                + " serverNowEst=" + (clock.isReady() ? clock.serverNowMs() : -1)
-                + " mono=" + SystemClock.elapsedRealtime()
-                + " trackId=" + (lastUploadedTrackId != null ? lastUploadedTrackId : "-"));
+        // isPlaying from caller is authoritative for transport events (pause/play)
+        HostSetPublisher.Snapshot base = hostSnapshot();
+        HostSetPublisher.Snapshot snap = new HostSetPublisher.Snapshot() {
+            @Override public String mediaUrl() { return base.mediaUrl(); }
+            @Override public String objectKey() { return base.objectKey(); }
+            @Override public String trackId() { return base.trackId(); }
+            @Override public String title() { return base.title(); }
+            @Override public String artist() { return base.artist(); }
+            @Override public String album() { return base.album(); }
+            @Override public String lanMediaUrl() { return base.lanMediaUrl(); }
+            @Override public long positionMs() { return base.positionMs(); }
+            @Override public long durationMs() { return base.durationMs(); }
+            @Override public boolean isPlaying() { return isPlaying; }
+        };
+        hostPublisher.publishFull(activePartyId, snap, forceEpoch, bumpSchedule);
     }
 
     private void onGuestSync(@Nullable PartyPlaybackSync sync) {
+
         if (hosting) return;
         if (activePartyId == null) return;
         if (sync == null) {
@@ -835,7 +741,6 @@ public final class PartyLiveBridge {
     }
 
     private void finishGuestSyncMetrics(@NonNull PartyPlaybackSync sync, long monoRecv) {
-        long ideal = timeEngine.idealTrackPositionMs();
         long local = -1L;
         try {
             if (playback != null) {
@@ -845,58 +750,9 @@ public final class PartyLiveBridge {
             PartyFailureReporter.get().soft(PartyFailureCode.PLAYBACK_TRANSPORT,
                     "PartyLiveBridge", "read position for SET metrics", e);
         }
-        PartyServerClock clock = PartyServerClock.get();
-        long serverNow = clock.isReady() ? clock.serverNowMs() : -1L;
-        long epochAge = (sync.hasEpoch() && serverNow > 0)
-                ? (serverNow - sync.epochServerMs) : -1L;
-        long delta = (ideal >= 0 && local >= 0) ? (local - ideal) : 0L;
-
-        TimeEnginePhase phase = timeEngine.phase();
-        boolean buffering = phase == TimeEnginePhase.LOADING
-                || phase == TimeEnginePhase.BUFFERING
-                || phase == TimeEnginePhase.ARMED
-                || phase == TimeEnginePhase.IDLE;
-        PartySyncQuality q = PartySyncQuality.fromDeltaMs(delta, sync.isPlaying, buffering);
-        PartySyncQuality prevQ = syncQualityLive.getValue();
-        if (prevQ == PartySyncQuality.TIGHT && q == PartySyncQuality.SOFT
-                && Math.abs(delta) < 220L) {
-            q = PartySyncQuality.TIGHT;
-        } else if (prevQ == PartySyncQuality.SOFT && q == PartySyncQuality.DRIFTING
-                && Math.abs(delta) < 900L) {
-            q = PartySyncQuality.SOFT;
-        }
-        if (q != prevQ) {
-            syncQualityLive.postValue(q);
-        }
-
-        PartyLog.i("SET", "guestRx"
-                + " scheduleId=" + sync.scheduleId
-                + " playing=" + sync.isPlaying
-                + " pos=" + sync.positionMs
-                + " media=" + (sync.mediaUrl != null && sync.mediaUrl.startsWith("http://192.")
-                    ? "LAN" : (sync.mediaUrl != null && sync.mediaUrl.startsWith("http") ? "cloud" : "local"))
-                + " lan=" + (sync.lanMediaUrl != null)
-                + " epochMedia=" + sync.epochMediaMs
-                + " epochServer=" + sync.epochServerMs
-                + " epochAgeMs=" + epochAge
-                + " hasEpoch=" + sync.hasEpoch()
-                + " updatedAt=" + sync.serverWriteTimeMs()
-                + " ideal=" + ideal
-                + " local=" + local
-                + " delta=" + delta
-                + " quality=" + q
-                + " phase=" + phase
-                + " clockReady=" + clock.isReady()
-                + " offsetMs=" + clock.getOffsetMs()
-                + " serverNow=" + serverNow
-                + " mono=" + monoRecv
-                + " sticky=" + (guestStickyMediaUrl != null));
-
-        if (ideal >= 0) {
-            idealPositionLive.postValue(ideal);
-        }
-        latestSync.postValue(sync);
+        guestMetrics.onGuestPacket(sync, timeEngine, local, monoRecv);
     }
+
 
     public void onHostRemovedTrack(@Nullable String objectKey) {
         if (objectKey == null || objectKey.isEmpty()) return;

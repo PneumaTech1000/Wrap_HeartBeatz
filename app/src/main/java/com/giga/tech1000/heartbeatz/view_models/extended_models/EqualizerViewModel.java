@@ -23,6 +23,7 @@ import com.giga.tech1000.heartbeatz.architecture.audio.EqSignatureProfile;
 import com.giga.tech1000.heartbeatz.architecture.repositories.PlaybackStateRepository;
 import com.giga.tech1000.heartbeatz.ui.UIThread;
 import com.giga.tech1000.media_player.engine.AudioEngine;
+import com.giga.tech1000.heartbeatz.architecture.audio.EqDspApplicator;
 import com.giga.tech1000.media_player.utils.enums.EqPreset;
 import com.giga.tech1000.heartbeatz.utils.Preset;
 import com.giga.tech1000.heartbeatz.utils.PresetManager;
@@ -433,47 +434,7 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
         deEsserFrequency.setValue(preset.getDeEsserFrequency());
 
         if (audioEngine != null) {
-            // Apply EQ bands to hardware
-            applyParametricBandsToHardwareFromList(preset.getEqBands());
-
-            // Apply basic effects
-            audioEngine.enableBass(preset.isBassEnabled());
-            audioEngine.setBassBoost(preset.isBassEnabled() ? (short) preset.getBassStrength() : (short) 0);
-
-            audioEngine.enableVirtualizer(preset.isVirtualizerEnabled());
-            audioEngine.setVirtualizer(preset.isVirtualizerEnabled() ? (short) preset.getVirtualizerStrength() : (short) 0);
-
-            audioEngine.enableLoudness(preset.isLoudnessEnabled());
-            audioEngine.setLoudnessGain(preset.isLoudnessEnabled() ? preset.getLoudnessGain() : 0);
-
-            // Apply advanced effects
-            audioEngine.setReverbEnabled(preset.isReverbEnabled());
-            if (preset.isReverbEnabled()) {
-                audioEngine.setReverbProperties(preset.getReverbRoomLevel(), preset.getReverbDecayTime());
-            }
-
-            audioEngine.setStereoWideningEnabled(preset.isStereoWideningEnabled());
-            audioEngine.setStereoWideningWidth(preset.getStereoWideningWidth());
-
-            audioEngine.setExciterEnabled(preset.isExciterEnabled());
-            audioEngine.setExciterAmount(preset.getExciterAmount());
-            audioEngine.setExciterFrequency(preset.getExciterFrequency());
-
-            audioEngine.setCompressorEnabled(preset.isCompressorEnabled());
-            audioEngine.setCompressorThreshold(preset.getCompressorThreshold());
-            audioEngine.setCompressorRatio(preset.getCompressorRatio());
-            audioEngine.setCompressorAttack(preset.getCompressorAttack());
-            audioEngine.setCompressorRelease(preset.getCompressorRelease());
-
-            audioEngine.setLimiterEnabled(preset.isLimiterEnabled());
-            audioEngine.setLimiterThreshold(preset.getLimiterThreshold());
-
-            audioEngine.setNoiseGateEnabled(preset.isNoiseGateEnabled());
-            audioEngine.setNoiseGateThreshold(preset.getNoiseGateThreshold());
-
-            audioEngine.setDeEsserEnabled(preset.isDeEsserEnabled());
-            audioEngine.setDeEsserThreshold(preset.getDeEsserThreshold());
-            audioEngine.setDeEsserFrequency(preset.getDeEsserFrequency());
+            EqDspApplicator.applyFullPreset(audioEngine, preset);
         }
     }
 
@@ -514,15 +475,7 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
     public void pushAllBandsToEngine() {
         AudioEngine engine = requireEngine();
         boolean masterOn = Boolean.TRUE.equals(equalizerEnabled.getValue());
-        engine.enableEqualizer(masterOn);
-        List<ParametricEQBand> bands = eqBands.getValue();
-        if (bands == null) return;
-        int n = Math.min(10, bands.size());
-        for (int i = 0; i < n; i++) {
-            ParametricEQBand b = bands.get(i);
-            engine.setParametricEqualizerBand(
-                    i, b.getFrequencyHz(), b.getGainDb(), b.getQFactor(), masterOn);
-        }
+        EqDspApplicator.applyEqualizerBands(engine, masterOn, eqBands.getValue());
     }
 
     public void setStereoWidening(boolean enabled, float width) {
