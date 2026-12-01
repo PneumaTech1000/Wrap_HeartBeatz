@@ -68,3 +68,10 @@ Prefer extraction over growing existing types:
 | `EqDspApplicator` | `EqualizerViewModel` | AudioEngine push for EQ + effects |
 
 Rule of thumb: new party/EQ rules land in a collaborator, not another 200 lines on the façade.
+
+
+## Thin ViewModels (weak-spot #8)
+
+- **`PartyOrchestrator`** owns party state machine, discovery, host/guest transitions, LiveBridge + Live Lock.
+- **`PartyViewModel`** exposes LiveData + thin command delegates (play/pause still via `PlaybackStateRepository`).
+- **EQ:** DSP push lives in `EqDspApplicator`; further preset I/O can move to an `EqSessionStore` later without growing the ViewModel.

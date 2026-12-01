@@ -28,6 +28,7 @@ import com.giga.tech1000.heartbeatz.architecture.party.PartyPlaybackSync;
 import com.giga.tech1000.utils.interfaces.PartyModeUICallback;
 
 import com.giga.tech1000.heartbeatz.architecture.party.PartyLog;
+import com.giga.tech1000.heartbeatz.architecture.party.PartyOrchestrator;
 /**
  * PartyViewModel - Modernized MVVM Architecture
  *
@@ -56,23 +57,15 @@ public class PartyViewModel extends AndroidViewModel {
     private PlaybackStateRepository playbackState;
     private final PartyHostRepository partyHost;
     private final PartySession partySession;
+    private final PartyOrchestrator orchestrator;
 
     // ============ PARTY STATE (Local) ============
-
-    private final MutableLiveData<PartyState> partyState =
-            new MutableLiveData<>(PartyState.IDLE);
 
     private final MutableLiveData<SyncPacket> currentSync =
             new MutableLiveData<>(null);
 
-    private final MutableLiveData<String> partyError =
-            new MutableLiveData<>(null);
-
     private final MutableLiveData<Boolean> isSetupRequired =
             new MutableLiveData<>(false);
-
-    private String pendingPartyName = "";
-    private String pendingPartyPin = "";
 
     // ============ CONSTRUCTORS ============
 
@@ -105,7 +98,7 @@ public class PartyViewModel extends AndroidViewModel {
         }
 
         PartyLog.d("PartyViewModel", "PartyViewModel created playbackReady=" + (playbackStateRepo != null));
-        initializeStateObservers();
+        this.orchestrator = new PartyOrchestrator(application, partyHost, playbackStateRepo);
     }
 
     /** @deprecated prefer PartySession constructor */
@@ -119,13 +112,16 @@ public class PartyViewModel extends AndroidViewModel {
         this.partyHost = partyHostRepo;
         this.partySession = null;
         PartyLog.d("PartyViewModel", "PartyViewModel (legacy repo ctor) playbackReady=" + (playbackStateRepo != null));
-        initializeStateObservers();
+        this.orchestrator = new PartyOrchestrator(application, partyHost, playbackStateRepo);
     }
 
     /**
      * Bind shared Media3 playback repository once UIThread.init() has run.
      */
     public void attachPlaybackRepository(@NonNull PlaybackStateRepository repo) {
+        if (orchestrator != null) {
+            orchestrator.attachPlayback(repo);
+        }
         if (this.playbackState == repo) return;
         this.playbackState = repo;
         PartyLog.d("PartyViewModel", "PlaybackStateRepository attached");
@@ -159,80 +155,7 @@ public class PartyViewModel extends AndroidViewModel {
         // Do not drive PartyState from PlaybackState party host — repository is source of truth
     }
 
-    private void initializeStateObservers() {
-        if (playbackState != null) {
-            initializePlaybackObservers();
-        }
-
-        // Host created a party successfully (idempotent bridge start)
-        partyHost.getHostedParty().observeForever(host -> {
-            if (host != null && partyHost.isHosting()) {
-                PartyState cur = partyState.getValue();
-                if (cur != PartyState.HOSTING) {
-                    partyState.postValue(PartyState.HOSTING);
-                    PartyLog.d("PartyViewModel", "State → HOSTING (" + host.getPartyName() + ")");
-                    pendingPartyName = host.getPartyName();
-                    // Only on first HOSTING — getHostedParty re-emits on member noise
-                    startHostBridge(host.getPartyId());
-                } else {
-                    pendingPartyName = host.getPartyName();
-                }
-            }
-        });
-
-        // Guest: connected host is the party we joined (do NOT force IDLE on null)
-        partyHost.getConnectedHost().observeForever(host -> {
-            if (host != null) {
-                PartyState cur = partyState.getValue();
-                if (cur == PartyState.CONNECTING || cur == PartyState.SEARCHING || cur == PartyState.FOUND) {
-                    // Stay CONNECTING until isGuestAuthenticated
-                    PartyLog.d("PartyViewModel", "Connected host set while " + cur + " — waiting auth");
-                }
-            }
-            // host == null: leaveParty / stopHosting owns transition to IDLE
-        });
-
-        partyHost.isGuestAuthenticated().observeForever(authenticated -> {
-            if (Boolean.TRUE.equals(authenticated) && !partyHost.isHosting()) {
-                partyState.postValue(PartyState.JOINED);
-                PartyLog.d("PartyViewModel", "State → JOINED");
-                PartyHost ch = partyHost.getConnectedHost().getValue();
-                if (ch != null && ch.getPartyId() != null) {
-                    startGuestBridge(ch.getPartyId());
-                    attachLiveLockAsGuest();
-                }
-            } else if (!Boolean.TRUE.equals(authenticated) && !partyHost.isHosting()) {
-                stopPartyBridge();
-            }
-        });
-
-        ((EnhancedFirebasePartyHostRepository) partyHost).isNetworkConnected().observeForever(isConnected -> {
-            if (!Boolean.TRUE.equals(isConnected)) {
-                if (isDiscovering()) {
-                    stopDiscovery();
-                    partyError.postValue("Lost network connection");
-                }
-            }
-        });
-
-        ((EnhancedFirebasePartyHostRepository) partyHost).getPartyError().observeForever(error -> {
-            if (error != null && !error.isEmpty()) {
-                partyError.postValue(error);
-                PartyLog.e("PartyViewModel", "Party error: " + error);
-                PartyState cur = partyState.getValue();
-                // Failed join must not leave the UI stuck on the searching page
-                if (cur == PartyState.CONNECTING
-                        || cur == PartyState.SEARCHING
-                        || cur == PartyState.FOUND
-                        || cur == PartyState.CREATING) {
-                    try {
-                        partyHost.stopDiscovery();
-                    } catch (Exception ignored) { }
-                    partyState.postValue(PartyState.IDLE);
-                }
-            }
-        });
-    }
+    // Party state machine + bridge + LiveLock live in PartyOrchestrator.
 
     // ============ PARTY STATE OBSERVABLES ============
 
@@ -241,7 +164,7 @@ public class PartyViewModel extends AndroidViewModel {
      */
     @NonNull
     public LiveData<PartyState> getPartyState() {
-        return partyState;
+        return orchestrator.getPartyState();
     }
 
     @NonNull
@@ -320,7 +243,7 @@ public class PartyViewModel extends AndroidViewModel {
      */
     @NonNull
     public LiveData<String> getPartyError() {
-        return partyError;
+        return orchestrator.getPartyError();
     }
 
     /**
@@ -420,133 +343,63 @@ public class PartyViewModel extends AndroidViewModel {
      * Start discovering parties
      */
     public void startDiscovery() {
-        PartyLog.d("PartyViewModel", "Starting party discovery");
-        partyState.postValue(PartyState.SEARCHING);
-        partyHost.startDiscovery();
+        orchestrator.startDiscovery();
     }
 
     /**
      * Stop discovering parties
      */
     public void stopDiscovery() {
-        PartyLog.d("PartyViewModel", "Stopping party discovery");
-        PartyState cur = partyState.getValue();
-        if (cur == PartyState.SEARCHING
-                || cur == PartyState.FOUND
-                || cur == PartyState.CONNECTING) {
-            partyState.postValue(PartyState.IDLE);
-        }
-        partyHost.stopDiscovery();
+        orchestrator.stopDiscovery();
     }
 
     /**
      * Create and host a new party
      */
     public void createParty(@NonNull String partyName, @NonNull String pin) {
-        partyState.postValue(PartyState.CREATING);
-        partyError.postValue(null);
-        PartyLog.d("PartyViewModel", "Creating party: " + partyName);
-        pendingPartyName = partyName;
-        pendingPartyPin = pin;
-        partyHost.createParty(partyName, pin);
+        orchestrator.createParty(partyName, pin);
     }
 
     /**
      * Join an existing party
      */
     public void joinParty(@Nullable PartyHost host, @NonNull String pin) {
-        if (host == null) {
-            partyError.postValue("Host not available");
-            return;
-        }
-        PartyLog.d("PartyViewModel", "Joining party: " + host.getPartyName());
-        pendingPartyPin = pin;
-        partyState.postValue(PartyState.CONNECTING);
-        partyHost.joinParty(host, pin);
+        orchestrator.joinParty(host, pin);
     }
 
     /**
      * Leave current party (host or guest)
      */
     public void leaveParty() {
-        disableLiveLock();
-        PartyLog.d("PartyViewModel", "Leaving party (hosting=" + partyHost.isHosting()
-                + " guest=" + partyHost.isGuest() + ")");
-        partyError.postValue(null);
-        stopPartyBridge();
-
-        try {
-            partyHost.stopDiscovery();
-        } catch (Exception ignored) { }
-
-        if (partyHost.isHosting()) {
-            partyHost.stopHosting();
-        } else if (partyHost.isGuest()) {
-            partyHost.leaveParty();
-        }
-        partyState.postValue(PartyState.IDLE);
+        orchestrator.leaveParty();
     }
 
     private void startHostBridge(@Nullable String partyId) {
-        if (partyId == null || partyId.isEmpty()) return;
-        try {
-            PartyLiveBridge bridge = HeartBeatzApp.container(getApplication()).partyLiveBridge();
-            // startHost is idempotent for same partyId — safe on LiveData re-emits
-            PlaybackStateRepository repo = requirePlayback();
-            bridge.startHost(partyId, repo);
-        } catch (Exception e) {
-            PartyLog.e("PartyViewModel", "startHostBridge failed", e);
-        }
+        orchestrator.startHostBridge(partyId);
     }
 
     private void startGuestBridge(@Nullable String partyId) {
-        if (partyId == null || partyId.isEmpty()) return;
-        try {
-            PartyLiveBridge bridge = HeartBeatzApp.container(getApplication()).partyLiveBridge();
-            PlaybackStateRepository repo;
-            try {
-                repo = requirePlayback();
-            } catch (Exception e) {
-                PartyLog.e("PartyViewModel", "startGuestBridge: playback not ready", e);
-                // Retry once after UIThread/player may be up
-                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-                    try {
-                        PlaybackStateRepository retry = requirePlayback();
-                        bridge.attachPlaybackForGuest(retry);
-                        bridge.startGuest(partyId);
-                    } catch (Exception e2) {
-                        PartyLog.e("PartyViewModel", "startGuestBridge retry failed", e2);
-                    }
-                }, 600);
-                return;
-            }
-            bridge.attachPlaybackForGuest(repo);
-            bridge.startGuest(partyId);
-            PartyLog.i("PartyViewModel", "startGuestBridge party=" + partyId);
-        } catch (Exception e) {
-            PartyLog.e("PartyViewModel", "startGuestBridge failed", e);
-        }
+        orchestrator.startGuestBridge(partyId);
     }
 
     private void stopPartyBridge() {
-        try {
-            HeartBeatzApp.container(getApplication()).partyLiveBridge().stopAll();
-        } catch (Exception ignored) { }
+        orchestrator.stopPartyBridge();
     }
+
 
     @NonNull
     public LiveData<PartyPlaybackSync> getPartyPlaybackSync() {
-        return HeartBeatzApp.container(getApplication()).partyLiveBridge().getLatestSync();
+        return orchestrator.getPartyPlaybackSync();
     }
 
     @NonNull
     public LiveData<Boolean> isGuestPlayerLocked() {
-        return HeartBeatzApp.container(getApplication()).partyLiveBridge().getGuestLockedUi();
+        return orchestrator.isGuestPlayerLocked();
     }
 
     @NonNull
     public LiveData<Boolean> getGuestReadyForUi() {
-        return HeartBeatzApp.container(getApplication()).partyLiveBridge().getGuestReadyForUi();
+        return orchestrator.getGuestReadyForUi();
     }
 
     // ============ PLAYBACK COMMANDS ============
@@ -664,7 +517,8 @@ public class PartyViewModel extends AndroidViewModel {
         if (host != null && host.getPartyName() != null && !host.getPartyName().isEmpty()) {
             return host.getPartyName();
         }
-        return pendingPartyName;
+        String pending = orchestrator.getPendingPartyName();
+        return pending != null ? pending : "";
     }
 
     /**
@@ -687,8 +541,9 @@ public class PartyViewModel extends AndroidViewModel {
 
     @NonNull
     public String getPartyPin() {
-        if (pendingPartyPin != null && !pendingPartyPin.isEmpty()) {
-            return pendingPartyPin;
+        String pendingPin = orchestrator.getPendingPartyPin();
+        if (pendingPin != null && !pendingPin.isEmpty()) {
+            return pendingPin;
         }
         PartyHost host = partyHost.getHostedParty().getValue();
         if (host == null && playbackState != null) {
@@ -893,56 +748,20 @@ public class PartyViewModel extends AndroidViewModel {
         }
     }
 
-    /** P5 — host enables Live Lock WebRTC star session (cap 8). Needs RECORD_AUDIO. */
     public void enableLiveLock() {
-        String partyId = getPartyId();
-        if (partyId == null || !isHosting()) {
-            PartyLog.w("PartyViewModel", "enableLiveLock: not hosting");
-            return;
-        }
-        try {
-            com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp.container(getApplication())
-                    .liveLockManager()
-                    .startAsHost(partyId);
-            PartyLog.i("PartyViewModel", "Live Lock host enabled");
-        } catch (Exception e) {
-            PartyLog.e("PartyViewModel", "enableLiveLock failed", e);
-        }
+        orchestrator.enableLiveLock();
     }
 
-    /** Guest attaches Live Lock observer (auto when host enables). */
     public void attachLiveLockAsGuest() {
-        String partyId = getPartyId();
-        if (partyId == null || isHosting()) return;
-        try {
-            com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp.container(getApplication())
-                    .liveLockManager()
-                    .startAsGuest(partyId);
-        } catch (Exception e) {
-            PartyLog.e("PartyViewModel", "attachLiveLockAsGuest failed", e);
-        }
+        orchestrator.attachLiveLockAsGuest();
     }
 
     public void disableLiveLock() {
-        try {
-            com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp.container(getApplication())
-                    .liveLockManager()
-                    .stop();
-        } catch (Exception e) {
-            PartyLog.w("PartyViewModel", "disableLiveLock: " + e.getMessage());
-        }
+        orchestrator.disableLiveLock();
     }
 
     public androidx.lifecycle.LiveData<com.giga.tech1000.heartbeatz.architecture.party.live.LiveLockState>
     getLiveLockState() {
-        try {
-            return com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp.container(getApplication())
-                    .liveLockManager()
-                    .getState();
-        } catch (Exception e) {
-            return new androidx.lifecycle.MutableLiveData<>(
-                    com.giga.tech1000.heartbeatz.architecture.party.live.LiveLockState.IDLE);
-        }
+        return orchestrator.getLiveLockState();
     }
-
 }
