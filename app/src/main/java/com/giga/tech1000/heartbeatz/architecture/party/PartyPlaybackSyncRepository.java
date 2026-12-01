@@ -20,31 +20,56 @@ import java.util.Map;
  * <p>
  * Epoch keys are written only when {@link PartyPlaybackSync#writeEpoch} is true.
  * Heartbeats omit them so {@code epochMediaMs}/{@code epochServerMs} stay sticky.
+ * <p>
+ * <b>Session isolation:</b> LiveData is cleared when switching or stopping parties.
+ * Snapshots are ignored if they do not match {@link #activePartyId()}.
  */
 public class PartyPlaybackSyncRepository {
     private final FirebaseDatabase db = FirebaseDatabase.getInstance();
     private final MutableLiveData<PartyPlaybackSync> syncLive = new MutableLiveData<>(null);
 
-    private DatabaseReference syncRef;
-    private ValueEventListener listener;
+    @Nullable private DatabaseReference syncRef;
+    @Nullable private ValueEventListener listener;
+    @Nullable private volatile String activePartyId;
 
     @NonNull
     public LiveData<PartyPlaybackSync> getSync() {
         return syncLive;
     }
 
+    @Nullable
+    public String activePartyId() {
+        return activePartyId;
+    }
+
+    /** Snapshot only if it belongs to {@code partyId}. */
+    @Nullable
+    public PartyPlaybackSync getSyncForParty(@NonNull String partyId) {
+        if (!partyId.equals(activePartyId)) return null;
+        return syncLive.getValue();
+    }
+
     public void observeParty(@NonNull String partyId) {
-        stopObserving();
+        stopObserving(true);
+        activePartyId = partyId;
+        syncLive.postValue(null);
+
+        final String boundPartyId = partyId;
         syncRef = db.getReference(PartyFirebasePaths.PARTIES)
                 .child(partyId)
                 .child(PartyFirebasePaths.SYNC);
         listener = new ValueEventListener() {
             @Override
             public void onDataChange(@NonNull DataSnapshot snapshot) {
+                if (!boundPartyId.equals(activePartyId)) {
+                    PartyLog.d("PartyPlaybackSyncRepository",
+                            "ignore sync snapshot party=" + boundPartyId
+                                    + " active=" + activePartyId);
+                    return;
+                }
                 PartyPlaybackSync s = snapshot.getValue(PartyPlaybackSync.class);
                 if (s != null) {
                     s.receivedAtDeviceMs = System.currentTimeMillis();
-                    // Firebase may omit unset longs as 0 — treat 0 epoch server as missing
                     if (s.epochServerMs == 0 && s.epochMediaMs == 0
                             && !snapshot.hasChild("epochServerMs")) {
                         s.epochServerMs = -1L;
@@ -56,26 +81,34 @@ public class PartyPlaybackSyncRepository {
 
             @Override
             public void onCancelled(@NonNull DatabaseError error) {
-                PartyLog.w("PartyPlaybackSyncRepository", "sync observe cancelled: " + error.getMessage());
+                PartyLog.w("PartyPlaybackSyncRepository",
+                        "sync observe cancelled: " + error.getMessage());
             }
         };
         syncRef.addValueEventListener(listener);
+        PartyLog.d("PartyPlaybackSyncRepository", "observing party=" + partyId);
     }
 
     public void stopObserving() {
+        stopObserving(true);
+    }
+
+    public void stopObserving(boolean clearCache) {
         if (syncRef != null && listener != null) {
-            syncRef.removeEventListener(listener);
+            try {
+                syncRef.removeEventListener(listener);
+            } catch (Exception e) {
+                PartyLog.w("PartyPlaybackSyncRepository", "remove listener failed", e);
+            }
         }
         listener = null;
         syncRef = null;
+        activePartyId = null;
+        if (clearCache) {
+            syncLive.postValue(null);
+        }
     }
 
-    /**
-     * Publish SET packet.
-     * <p>
-     * Null mediaUrl / objectKey are <b>omitted</b> (not written as null) so sticky URL survives.
-     * Epoch fields written only when {@code sync.writeEpoch}.
-     */
     public void publishHostSync(@NonNull String partyId, @NonNull PartyPlaybackSync sync) {
         Map<String, Object> map = new HashMap<>();
         putIfPresent(map, "objectKey", sync.objectKey);
@@ -101,9 +134,6 @@ public class PartyPlaybackSyncRepository {
             map.put("epochMediaMs", Math.max(0L, sync.epochMediaMs >= 0
                     ? sync.epochMediaMs
                     : sync.positionMs));
-            // CRITICAL: use host-sampled serverNow at the same instant as epochMedia.
-            // ServerValue.TIMESTAMP resolves later (often +300–800ms) and freezes
-            // guests systematically behind the host. updatedAt still uses TIMESTAMP.
             if (sync.epochServerMs >= 0) {
                 map.put("epochServerMs", sync.epochServerMs);
             } else {
