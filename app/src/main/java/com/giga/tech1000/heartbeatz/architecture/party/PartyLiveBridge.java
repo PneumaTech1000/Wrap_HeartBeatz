@@ -250,8 +250,8 @@ public final class PartyLiveBridge {
         syncRepo.observeParty(partyId);
         syncRepo.getSync().observeForever(guestSyncObserver);
 
-        // If Firebase already has a cached sync value, LiveData may not re-fire
-        PartyPlaybackSync existing = syncRepo.getSync().getValue();
+        // Only apply cache for THIS party (observeParty clears foreign packets)
+        PartyPlaybackSync existing = syncRepo.getSyncForParty(partyId);
         if (existing != null) {
             DomainThreads.runOnMain(() -> onGuestSync(existing));
         }

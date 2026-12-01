@@ -1,27 +1,33 @@
 package com.giga.tech1000.heartbeatz.architecture.party;
 
 import android.app.Application;
-import android.content.Context;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
+import androidx.lifecycle.Observer;
 
 import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
 import com.giga.tech1000.heartbeatz.architecture.di.AppContainer;
-import com.giga.tech1000.heartbeatz.architecture.party.live.LiveLockManager;
 import com.giga.tech1000.heartbeatz.architecture.party.live.LiveLockState;
 import com.giga.tech1000.heartbeatz.architecture.repositories.EnhancedFirebasePartyHostRepository;
 import com.giga.tech1000.heartbeatz.architecture.repositories.PlaybackStateRepository;
-import com.giga.tech1000.heartbeatz.architecture.session.PartySession;
-import com.giga.tech1000.party_mode.model.PartyHost;
 import com.giga.tech1000.party_mode.core.PartyState;
+import com.giga.tech1000.party_mode.model.PartyHost;
 import com.giga.tech1000.party_mode.repository.PartyHostRepository;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
- * Party domain orchestration: state machine, discovery, host/guest session, LiveBridge, Live Lock.
- * ViewModels expose {@link #getPartyState()} / errors and forward commands — they do not own this logic.
+ * Party domain orchestration: state machine, discovery, host/guest session,
+ * LiveBridge, Live Lock.
+ * <p>
+ * <b>Lifecycle:</b> Call {@link #dispose()} from the owning ViewModel's
+ * {@code onCleared()}. Observers are stored and removed; delayed guest-start
+ * callbacks are cancelled or ignored via {@link #sessionGeneration()}.
+ * Does <b>not</b> release application-scoped Firebase repositories.
  */
 public final class PartyOrchestrator {
 
@@ -36,7 +42,18 @@ public final class PartyOrchestrator {
 
     private String pendingPartyName = "";
     private String pendingPartyPin = "";
-    private boolean observersBound;
+
+    private final AtomicBoolean disposed = new AtomicBoolean(false);
+    private final AtomicBoolean observersBound = new AtomicBoolean(false);
+    /** Bumped on leave / dispose / new join intent — invalidates delayed work. */
+    private final AtomicInteger sessionGeneration = new AtomicInteger(0);
+    @Nullable private Runnable pendingGuestStart;
+
+    @Nullable private Observer<PartyHost> hostedPartyObserver;
+    @Nullable private Observer<PartyHost> connectedHostObserver;
+    @Nullable private Observer<Boolean> guestAuthObserver;
+    @Nullable private Observer<Boolean> networkObserver;
+    @Nullable private Observer<String> partyErrorObserver;
 
     public PartyOrchestrator(
             @NonNull Application application,
@@ -49,7 +66,51 @@ public final class PartyOrchestrator {
     }
 
     public void attachPlayback(@NonNull PlaybackStateRepository repo) {
+        if (disposed.get()) return;
         this.playback = repo;
+    }
+
+    /** Current session generation (for tests / diagnostics). */
+    public int sessionGeneration() {
+        return sessionGeneration.get();
+    }
+
+    public boolean isDisposed() {
+        return disposed.get();
+    }
+
+    /**
+     * Remove forever-observers, cancel delayed guest start, stop discovery/bridge.
+     * Safe to call once; does not destroy {@link PartyHostRepository}.
+     */
+    public void dispose() {
+        if (!disposed.compareAndSet(false, true)) return;
+        PartyLog.d("PartyOrchestrator", "dispose gen=" + sessionGeneration.get());
+        bumpSession();
+        cancelPendingGuestStart();
+        unbindRepositoryObservers();
+        try {
+            if (partyHost.isDiscoveringHosts()) {
+                partyHost.stopDiscovery();
+            }
+        } catch (Exception e) {
+            PartyLog.w("PartyOrchestrator", "stopDiscovery on dispose", e);
+        }
+        stopPartyBridge();
+        disableLiveLock();
+        partyState.postValue(PartyState.IDLE);
+    }
+
+    private void bumpSession() {
+        sessionGeneration.incrementAndGet();
+    }
+
+    private void cancelPendingGuestStart() {
+        Runnable r = pendingGuestStart;
+        pendingGuestStart = null;
+        if (r != null) {
+            DomainThreads.removeCallbacks(r);
+        }
     }
 
     @NonNull
@@ -80,12 +141,14 @@ public final class PartyOrchestrator {
     // ── commands ──────────────────────────────────────────────────────────
 
     public void startDiscovery() {
+        if (disposed.get()) return;
         PartyLog.d("PartyOrchestrator", "Starting party discovery");
         partyState.postValue(PartyState.SEARCHING);
         partyHost.startDiscovery();
     }
 
     public void stopDiscovery() {
+        if (disposed.get()) return;
         PartyLog.d("PartyOrchestrator", "Stopping party discovery");
         PartyState cur = partyState.getValue();
         if (cur == PartyState.SEARCHING
@@ -97,6 +160,9 @@ public final class PartyOrchestrator {
     }
 
     public void createParty(@NonNull String partyName, @NonNull String pin) {
+        if (disposed.get()) return;
+        bumpSession();
+        cancelPendingGuestStart();
         partyState.postValue(PartyState.CREATING);
         partyError.postValue(null);
         PartyLog.d("PartyOrchestrator", "Creating party: " + partyName);
@@ -106,10 +172,13 @@ public final class PartyOrchestrator {
     }
 
     public void joinParty(@Nullable PartyHost host, @NonNull String pin) {
+        if (disposed.get()) return;
         if (host == null) {
             partyError.postValue("Host not available");
             return;
         }
+        bumpSession();
+        cancelPendingGuestStart();
         PartyLog.d("PartyOrchestrator", "Joining party: " + host.getPartyName());
         pendingPartyPin = pin;
         partyState.postValue(PartyState.CONNECTING);
@@ -117,6 +186,9 @@ public final class PartyOrchestrator {
     }
 
     public void leaveParty() {
+        if (disposed.get()) return;
+        bumpSession();
+        cancelPendingGuestStart();
         disableLiveLock();
         PartyLog.d("PartyOrchestrator", "Leaving party (hosting=" + partyHost.isHosting()
                 + " guest=" + partyHost.isGuest() + ")");
@@ -139,6 +211,7 @@ public final class PartyOrchestrator {
     // ── Live Lock ─────────────────────────────────────────────────────────
 
     public void enableLiveLock() {
+        if (disposed.get()) return;
         if (!partyHost.isHosting()) {
             PartyLog.w("PartyOrchestrator", "enableLiveLock: not hosting");
             return;
@@ -155,6 +228,7 @@ public final class PartyOrchestrator {
     }
 
     public void attachLiveLockAsGuest() {
+        if (disposed.get()) return;
         try {
             PartyHost ch = partyHost.getConnectedHost().getValue();
             if (ch == null || ch.getPartyId() == null) return;
@@ -177,15 +251,14 @@ public final class PartyOrchestrator {
         try {
             return container().liveLockManager().getState();
         } catch (Exception e) {
-            MutableLiveData<LiveLockState> idle = new MutableLiveData<>(LiveLockState.IDLE);
-            return idle;
+            return new MutableLiveData<>(LiveLockState.IDLE);
         }
     }
 
     // ── bridge ────────────────────────────────────────────────────────────
 
     public void startHostBridge(@Nullable String partyId) {
-        if (partyId == null || partyId.isEmpty()) return;
+        if (disposed.get() || partyId == null || partyId.isEmpty()) return;
         try {
             PartyLiveBridge bridge = container().partyLiveBridge();
             PlaybackStateRepository repo = requirePlayback();
@@ -197,7 +270,8 @@ public final class PartyOrchestrator {
     }
 
     public void startGuestBridge(@Nullable String partyId) {
-        if (partyId == null || partyId.isEmpty()) return;
+        if (disposed.get() || partyId == null || partyId.isEmpty()) return;
+        final int gen = sessionGeneration.get();
         try {
             PartyLiveBridge bridge = container().partyLiveBridge();
             PlaybackStateRepository repo;
@@ -205,27 +279,41 @@ public final class PartyOrchestrator {
                 repo = requirePlayback();
             } catch (Exception e) {
                 PartyLog.e("PartyOrchestrator", "startGuestBridge: playback not ready", e);
-                DomainThreads.postOnMainDelayed(() -> {
+                cancelPendingGuestStart();
+                final String pid = partyId;
+                pendingGuestStart = () -> {
+                    if (disposed.get() || sessionGeneration.get() != gen) {
+                        PartyLog.d("PartyOrchestrator",
+                                "guest start retry skipped (stale gen or disposed)");
+                        return;
+                    }
                     try {
                         PlaybackStateRepository retry = requirePlayback();
                         bridge.attachPlaybackForGuest(retry);
-                        bridge.startGuest(partyId);
+                        bridge.startGuest(pid);
+                        PartyLog.i("PartyOrchestrator",
+                                "startGuestBridge (retry) party=" + pid + " gen=" + gen);
                     } catch (Exception e2) {
                         PartyLog.e("PartyOrchestrator", "startGuestBridge retry failed", e2);
-                        partyError.postValue("Playback not ready to join party");
+                        if (sessionGeneration.get() == gen && !disposed.get()) {
+                            partyError.postValue("Playback not ready to join party");
+                        }
                     }
-                }, 600);
+                };
+                DomainThreads.postOnMainDelayed(pendingGuestStart, 600);
                 return;
             }
+            if (sessionGeneration.get() != gen || disposed.get()) return;
             bridge.attachPlaybackForGuest(repo);
             bridge.startGuest(partyId);
-            PartyLog.i("PartyOrchestrator", "startGuestBridge party=" + partyId);
+            PartyLog.i("PartyOrchestrator", "startGuestBridge party=" + partyId + " gen=" + gen);
         } catch (Exception e) {
             PartyLog.e("PartyOrchestrator", "startGuestBridge failed", e);
         }
     }
 
     public void stopPartyBridge() {
+        cancelPendingGuestStart();
         try {
             container().partyLiveBridge().stopAll();
         } catch (Exception e) {
@@ -281,31 +369,33 @@ public final class PartyOrchestrator {
         if (partyHost instanceof EnhancedFirebasePartyHostRepository) {
             return ((EnhancedFirebasePartyHostRepository) partyHost).isNetworkConnected();
         }
-        MutableLiveData<Boolean> d = new MutableLiveData<>(false);
-        return d;
+        return new MutableLiveData<>(false);
     }
 
-    // ── internal ──────────────────────────────────────────────────────────
+    // ── observers ─────────────────────────────────────────────────────────
 
     private void bindRepositoryObservers() {
-        if (observersBound) return;
-        observersBound = true;
+        if (!observersBound.compareAndSet(false, true)) return;
 
-        partyHost.getHostedParty().observeForever(host -> {
+        hostedPartyObserver = host -> {
+            if (disposed.get()) return;
             if (host != null && partyHost.isHosting()) {
                 PartyState cur = partyState.getValue();
                 if (cur != PartyState.HOSTING) {
                     partyState.postValue(PartyState.HOSTING);
-                    PartyLog.d("PartyOrchestrator", "State → HOSTING (" + host.getPartyName() + ")");
+                    PartyLog.d("PartyOrchestrator",
+                            "State → HOSTING (" + host.getPartyName() + ")");
                     pendingPartyName = host.getPartyName();
                     startHostBridge(host.getPartyId());
                 } else {
                     pendingPartyName = host.getPartyName();
                 }
             }
-        });
+        };
+        partyHost.getHostedParty().observeForever(hostedPartyObserver);
 
-        partyHost.getConnectedHost().observeForever(host -> {
+        connectedHostObserver = host -> {
+            if (disposed.get()) return;
             if (host != null) {
                 PartyState cur = partyState.getValue();
                 if (cur == PartyState.CONNECTING
@@ -315,9 +405,11 @@ public final class PartyOrchestrator {
                             "Connected host set while " + cur + " — waiting auth");
                 }
             }
-        });
+        };
+        partyHost.getConnectedHost().observeForever(connectedHostObserver);
 
-        partyHost.isGuestAuthenticated().observeForever(authenticated -> {
+        guestAuthObserver = authenticated -> {
+            if (disposed.get()) return;
             if (Boolean.TRUE.equals(authenticated) && !partyHost.isHosting()) {
                 partyState.postValue(PartyState.JOINED);
                 PartyLog.d("PartyOrchestrator", "State → JOINED");
@@ -329,18 +421,23 @@ public final class PartyOrchestrator {
             } else if (!Boolean.TRUE.equals(authenticated) && !partyHost.isHosting()) {
                 stopPartyBridge();
             }
-        });
+        };
+        partyHost.isGuestAuthenticated().observeForever(guestAuthObserver);
 
         if (partyHost instanceof EnhancedFirebasePartyHostRepository) {
             EnhancedFirebasePartyHostRepository enhanced =
                     (EnhancedFirebasePartyHostRepository) partyHost;
-            enhanced.isNetworkConnected().observeForever(isConnected -> {
+            networkObserver = isConnected -> {
+                if (disposed.get()) return;
                 if (!Boolean.TRUE.equals(isConnected) && isDiscovering()) {
                     stopDiscovery();
                     partyError.postValue("Lost network connection");
                 }
-            });
-            enhanced.getPartyError().observeForever(error -> {
+            };
+            enhanced.isNetworkConnected().observeForever(networkObserver);
+
+            partyErrorObserver = error -> {
+                if (disposed.get()) return;
                 if (error != null && !error.isEmpty()) {
                     partyError.postValue(error);
                     PartyLog.e("PartyOrchestrator", "Party error: " + error);
@@ -355,8 +452,43 @@ public final class PartyOrchestrator {
                         partyState.postValue(PartyState.IDLE);
                     }
                 }
-            });
+            };
+            enhanced.getPartyError().observeForever(partyErrorObserver);
         }
+    }
+
+    private void unbindRepositoryObservers() {
+        if (!observersBound.getAndSet(false) && hostedPartyObserver == null) {
+            return;
+        }
+        try {
+            if (hostedPartyObserver != null) {
+                partyHost.getHostedParty().removeObserver(hostedPartyObserver);
+            }
+            if (connectedHostObserver != null) {
+                partyHost.getConnectedHost().removeObserver(connectedHostObserver);
+            }
+            if (guestAuthObserver != null) {
+                partyHost.isGuestAuthenticated().removeObserver(guestAuthObserver);
+            }
+            if (partyHost instanceof EnhancedFirebasePartyHostRepository) {
+                EnhancedFirebasePartyHostRepository enhanced =
+                        (EnhancedFirebasePartyHostRepository) partyHost;
+                if (networkObserver != null) {
+                    enhanced.isNetworkConnected().removeObserver(networkObserver);
+                }
+                if (partyErrorObserver != null) {
+                    enhanced.getPartyError().removeObserver(partyErrorObserver);
+                }
+            }
+        } catch (Exception e) {
+            PartyLog.w("PartyOrchestrator", "unbind observers", e);
+        }
+        hostedPartyObserver = null;
+        connectedHostObserver = null;
+        guestAuthObserver = null;
+        networkObserver = null;
+        partyErrorObserver = null;
     }
 
     @NonNull

@@ -735,16 +735,10 @@ public class PartyViewModel extends AndroidViewModel {
     @Override
     protected void onCleared() {
         super.onCleared();
-        PartyLog.d("PartyViewModel", "onCleared: Cleaning up ViewModel resources");
-
-        // Stop discovery if active
-        if (isDiscovering()) {
-            stopDiscovery();
-        }
-
-        // Do not release shared PlaybackStateRepository — owned by UIThread for app lifetime
-        if (partyHost instanceof EnhancedFirebasePartyHostRepository) {
-            ((EnhancedFirebasePartyHostRepository) partyHost).release();
+        PartyLog.d("PartyViewModel", "onCleared: dispose PartyOrchestrator only");
+        // Application-scoped FirebasePartySession / repository must NOT be released here.
+        if (orchestrator != null) {
+            orchestrator.dispose();
         }
     }
 
