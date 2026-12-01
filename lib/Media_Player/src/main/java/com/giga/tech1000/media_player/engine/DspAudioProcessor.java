@@ -13,7 +13,14 @@ import com.giga.tech1000.soundengine.SoundEngineHolder;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-/** Media3 PCM adapter for shared native DSPark SoundEngine. No Android audiofx. */
+/**
+ * Media3 PCM adapter for shared native DSPark {@link SoundEngine}.
+ * No Android audiofx.
+ * <p>
+ * Engine lifetime is owned by {@link SoundEngineHolder}. This processor never
+ * destroys the native engine; format changes call {@link SoundEngineHolder#configure},
+ * which unpublishes then retires the previous engine safely.
+ */
 @OptIn(markerClass = UnstableApi.class)
 public final class DspAudioProcessor extends BaseAudioProcessor {
 
@@ -90,6 +97,7 @@ public final class DspAudioProcessor extends BaseAudioProcessor {
                         ? input.getFloat()
                         : input.getShort() / 32768.0f;
             }
+            // process() no-ops if engine was retired mid-callback
             soundEngine.process(sampleScratch, chunkSamples);
             for (int i = 0; i < chunkSamples; i++) {
                 if (encoding == C.ENCODING_PCM_FLOAT) {
