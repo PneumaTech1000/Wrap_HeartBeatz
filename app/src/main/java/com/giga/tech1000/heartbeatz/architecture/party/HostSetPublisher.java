@@ -1,5 +1,7 @@
 package com.giga.tech1000.heartbeatz.architecture.party;
 
+import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
+
 import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
@@ -138,6 +140,7 @@ public final class HostSetPublisher {
             @NonNull Snapshot snap,
             boolean forceEpoch,
             boolean bumpSchedule) {
+        DomainThreads.assertMain("HostSetPublisher.publishFull");
         String url = snap.mediaUrl();
         if (url == null || url.isEmpty()) {
             PartyLog.d("HostSetPublisher", "skip publish — no mediaUrl yet");

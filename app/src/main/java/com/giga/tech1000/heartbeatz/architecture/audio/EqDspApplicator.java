@@ -2,6 +2,8 @@ package com.giga.tech1000.heartbeatz.architecture.audio;
 
 import android.util.Log;
 
+import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
+
 import androidx.annotation.Nullable;
 
 import com.giga.tech1000.heartbeatz.utils.Preset;
@@ -25,6 +27,7 @@ public final class EqDspApplicator {
             boolean enabled,
             @Nullable List<ParametricEQBand> bands) {
         if (engine == null) return;
+        DomainThreads.assertMain("EqDspApplicator.applyEqualizerBands");
         try {
             engine.enableEqualizer(enabled);
             if (bands == null || bands.isEmpty()) return;

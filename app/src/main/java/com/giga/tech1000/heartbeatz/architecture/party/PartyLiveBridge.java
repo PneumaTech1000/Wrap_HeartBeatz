@@ -1,7 +1,6 @@
 package com.giga.tech1000.heartbeatz.architecture.party;
 
-import android.os.Handler;
-import android.os.Looper;
+import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -61,7 +60,6 @@ public final class PartyLiveBridge {
     @Nullable private java.io.File lastLocalFile;
     private final TimeEngine timeEngine = new TimeEngine();
     private final TimeEnginePlayerBridge playerBridge = new TimeEnginePlayerBridge(timeEngine);
-    private final Handler main = new Handler(Looper.getMainLooper());
     private final HostSetPublisher hostPublisher;
     private final GuestSyncMetrics guestMetrics = new GuestSyncMetrics();
 
@@ -103,7 +101,7 @@ public final class PartyLiveBridge {
         public void run() {
             if (hosting && activePartyId != null && playback != null) {
                 hostHeartbeatTick();
-                main.postDelayed(this, HEARTBEAT_MS);
+                DomainThreads.postOnMainDelayed(this, HEARTBEAT_MS);
             }
         }
     };
@@ -205,8 +203,8 @@ public final class PartyLiveBridge {
         if (song != null) {
             onHostSong(song);
         }
-        main.removeCallbacks(heartbeat);
-        main.postDelayed(heartbeat, HEARTBEAT_MS);
+        DomainThreads.removeCallbacks(heartbeat);
+        DomainThreads.postOnMainDelayed(heartbeat, HEARTBEAT_MS);
         if (queueRepo != null) {
             queueRepo.observeParty(partyId);
         }
@@ -255,7 +253,7 @@ public final class PartyLiveBridge {
         // If Firebase already has a cached sync value, LiveData may not re-fire
         PartyPlaybackSync existing = syncRepo.getSync().getValue();
         if (existing != null) {
-            main.post(() -> onGuestSync(existing));
+            DomainThreads.runOnMain(() -> onGuestSync(existing));
         }
 
         if (queueRepo != null) {
@@ -272,7 +270,7 @@ public final class PartyLiveBridge {
     }
 
     public void stopAll() {
-        main.removeCallbacks(heartbeat);
+        DomainThreads.removeCallbacks(heartbeat);
         unbindHostObservers();
         syncRepo.stopObserving();
         if (guestSyncObserver != null) {
@@ -334,8 +332,8 @@ public final class PartyLiveBridge {
             }
             publishPositionOnly(true);
             if (now) {
-                main.removeCallbacks(heartbeat);
-                main.postDelayed(heartbeat, HEARTBEAT_MS);
+                DomainThreads.removeCallbacks(heartbeat);
+                DomainThreads.postOnMainDelayed(heartbeat, HEARTBEAT_MS);
             }
         };
         playback.getCurrentSong().observeForever(songObserver);
@@ -426,7 +424,7 @@ public final class PartyLiveBridge {
         }
 
         // Settle Media3 prepare/seek, then publish authoritative epoch from stream position
-        main.postDelayed(() -> {
+        DomainThreads.postOnMainDelayed(() -> {
             suppressHostSongUpload = false;
             if (!hosting || activePartyId == null || playback == null) return;
             if (lastMediaUrl == null || !lastMediaUrl.equals(url)) return;
@@ -721,7 +719,7 @@ public final class PartyLiveBridge {
             final String lanUrl = lan;
             if (venueOn && lanUrl != null && !lanUrl.isEmpty()) {
                 final String cloud = packet.mediaUrl;
-                venueResolver.resolveAsync(cloud, lanUrl, true, preferred -> main.post(() -> {
+                venueResolver.resolveAsync(cloud, lanUrl, true, preferred -> DomainThreads.runOnMain(() -> {
                     if (preferred != null && !preferred.isEmpty()) {
                         packet.mediaUrl = preferred;
                     }
