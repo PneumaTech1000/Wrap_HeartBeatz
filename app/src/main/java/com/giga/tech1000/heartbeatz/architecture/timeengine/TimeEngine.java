@@ -111,7 +111,11 @@ public final class TimeEngine {
                     + " < " + highestScheduleId);
             return;
         }
-        if (anchor.scheduleId > highestScheduleId) {
+
+        // Capture previous high-water mark BEFORE updating so transition detection is correct.
+        final long previousHighestScheduleId = highestScheduleId;
+        final boolean isNewScheduleId = anchor.scheduleId > previousHighestScheduleId;
+        if (isNewScheduleId) {
             highestScheduleId = anchor.scheduleId;
         }
 
@@ -125,14 +129,17 @@ public final class TimeEngine {
             }
         }
 
-        boolean trackOrSeek =
-                latest == null
-                        || (anchor.mediaUrl != null
-                        && latest.mediaUrl != null
-                        && !anchor.mediaUrl.equals(latest.mediaUrl))
-                        || (anchor.scheduleId > highestScheduleId - 1
-                        && Math.abs(anchor.positionMs
-                        - (latest != null ? latest.positionMs : -1)) > 2_000);
+        final boolean mediaChanged = latest != null
+                && anchor.mediaUrl != null
+                && latest.mediaUrl != null
+                && !anchor.mediaUrl.equals(latest.mediaUrl);
+        final boolean largePositionJump = latest != null
+                && Math.abs(anchor.positionMs - latest.positionMs) > 2_000;
+        // New schedule id, media change, or in-schedule seek — not every heartbeat.
+        boolean trackOrSeek = latest == null
+                || mediaChanged
+                || isNewScheduleId
+                || largePositionJump;
 
         latest = anchor;
         lastAnchorMonoMs = SystemClock.elapsedRealtime();

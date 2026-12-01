@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.TreeMap;
 
+import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
 import com.giga.tech1000.heartbeatz.architecture.party.PartyLog;
 /**
  * Concrete implementation of {@link PlaybackStateRepository}.
@@ -268,26 +269,28 @@ public class PlaybackStateManager implements PlaybackStateRepository {
     
     @Override
     public void play(int index, List<Integer> queue, ItemSource source) {
-        try {
-            if (playerThread != null) {
-                Log.i("click", "fffffggggggfffff");
-                playerThread.getCallback().onClickPlay(index, queue, source);
+        DomainThreads.runTransport(() -> {
+            try {
+                if (playerThread != null) {
+                    playerThread.getCallback().onClickPlay(index, queue, source);
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to play queue", e);
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to play queue", e);
-        }
+        });
     }
 
     @Override
     public void play() {
-        Log.i("click", "ffffffffffff");
-        try {
-            if (playerThread != null) {
-                playerThread.getCallback().onClickPlayPause();
+        DomainThreads.runTransport(() -> {
+            try {
+                if (playerThread != null) {
+                    playerThread.getCallback().onClickPlayPause();
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to play", e);
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to play", e);
-        }
+        });
     }
 
     @Override
@@ -378,27 +381,30 @@ public class PlaybackStateManager implements PlaybackStateRepository {
     
     @Override
     public void pause() {
-        try {
-            if (playerThread != null && isPlayingSync()) {
-                playerThread.getCallback().onClickPlayPause();
+        DomainThreads.runTransport(() -> {
+            try {
+                if (playerThread != null && isPlayingSync()) {
+                    playerThread.getCallback().onClickPlayPause();
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to pause", e);
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to pause", e);
-        }
+        });
     }
     
     @Override
     public void togglePlayPause() {
-        Log.i(TAG, "togglePlayPause called");
-        try {
-            if (playerThread != null) {
-                playerThread.getCallback().onClickPlayPause();
-            } else {
-                Log.w(TAG, "togglePlayPause failed: playerThread is null");
+        DomainThreads.runTransport(() -> {
+            try {
+                if (playerThread != null) {
+                    playerThread.getCallback().onClickPlayPause();
+                } else {
+                    Log.w(TAG, "togglePlayPause failed: playerThread is null");
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to toggle play/pause", e);
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to toggle play/pause", e);
-        }
+        });
     }
     
     @Override
@@ -410,6 +416,7 @@ public class PlaybackStateManager implements PlaybackStateRepository {
             @Nullable String album,
             long positionMs,
             boolean playWhenReady) {
+        DomainThreads.runTransport(() -> {
         try {
             if (playerThread == null || playerThread.getCorePlayer() == null) return;
             MediaController c = playerThread.getCorePlayer().getMediaController();
@@ -453,6 +460,7 @@ public class PlaybackStateManager implements PlaybackStateRepository {
         } catch (Exception e) {
             PartyLog.e("Playback", "playPartyStream failed", e);
         }
+        });
     }
 
     @Override
@@ -544,45 +552,51 @@ public class PlaybackStateManager implements PlaybackStateRepository {
     }
 
     public void seekTo(long positionMs) {
-        try {
-            long pos = Math.max(0L, positionMs);
-            if (playerThread != null && playerThread.getCorePlayer() != null) {
-                MediaController c = playerThread.getCorePlayer().getMediaController();
-                if (c != null) {
-                    c.seekTo(pos);
-                    currentPosition.postValue(pos);
-                    return;
+        DomainThreads.runTransport(() -> {
+            try {
+                long pos = Math.max(0L, positionMs);
+                if (playerThread != null && playerThread.getCorePlayer() != null) {
+                    MediaController c = playerThread.getCorePlayer().getMediaController();
+                    if (c != null) {
+                        c.seekTo(pos);
+                        currentPosition.postValue(pos);
+                        return;
+                    }
                 }
+                if (playerThread != null) {
+                    playerThread.getCallback().onSetSeekbar((int) pos);
+                }
+                currentPosition.postValue(pos);
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to seek", e);
             }
-            if (playerThread != null) {
-                playerThread.getCallback().onSetSeekbar((int) pos);
-            }
-            currentPosition.postValue(pos);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to seek", e);
-        }
+        });
     }
     
     @Override
     public void next() {
-        try {
-            if (playerThread != null) {
-                playerThread.getCallback().onClickPlayNext();
+        DomainThreads.runTransport(() -> {
+            try {
+                if (playerThread != null) {
+                    playerThread.getCallback().onClickPlayNext();
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to skip next", e);
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to skip next", e);
-        }
+        });
     }
     
     @Override
     public void previous() {
-        try {
-            if (playerThread != null) {
-                playerThread.getCallback().onClickPlayPrev();
+        DomainThreads.runTransport(() -> {
+            try {
+                if (playerThread != null) {
+                    playerThread.getCallback().onClickPlayPrev();
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Failed to skip previous", e);
             }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to skip previous", e);
-        }
+        });
     }
     
     @Override

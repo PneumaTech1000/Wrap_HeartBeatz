@@ -1,91 +1,28 @@
 # Domain threading (HeartBeatz)
 
-**Status:** Enforced via `DomainThreads`  
-**Related:** `PLAYHEAD_AUTHORITY.md`, `ARCHITECTURE_DI.md`
+**Status:** Policy + main-thread transport boundary (not a full static checker)
 
----
+**Related:** `PLAYHEAD_AUTHORITY.md`, `ARCHITECTURE_DI.md`, `DomainThreads.java`
 
-## 1. One rule
+## Intended threads
 
-| Kind of work | Thread |
-|--------------|--------|
-| LiveData / UI / Media3 commands (play, pause, seek, prepare) | **Main** |
-| SET TimeEngine apply + guest bridge transport | **Main** |
-| Firebase RTDB callbacks | Often background → **post to main** before domain apply |
-| Upload / purge / HTTP probe / Room heavy scan | **Background IO** |
-| Native DSP process audio | Audio callback (owned by Sound_Engine; do not block) |
+| Work | Thread |
+|------|--------|
+| LiveData / UI | Main |
+| Media3 transport (`play`/`pause`/`seek`/party stream) | Main via `DomainThreads.runTransport` |
+| TimeEngine schedule apply | Main |
+| Firebase callbacks → domain | Post to main before mutating domain |
+| Upload / file / scan | Background IO (`sharedIo` / dedicated executors) |
+| Native DSP process | Audio callback thread |
 
-Never call `PlaybackStateRepository.seekTo` / `play` / `pause` from a random worker without hopping to main.
+## Enforcement
 
----
+- `DomainThreads.assertMain(where)` — **logs** on violation (diagnostic).
+- `DomainThreads.runTransport(r)` — **marshals** Media3 commands to main (front-of-queue).
+- `PlaybackStateManager` play/pause/seek/next/previous/party stream use `runTransport`.
 
-## 2. Party pipeline
+IO and DSP must **not** be moved to main.
 
-```text
-Firebase sync listener  (worker)
-        │  DomainThreads.runOnMain
-        ▼
-PartyLiveBridge.onGuestSync     (main)
-        │
-        ▼
-TimeEngine.applySchedule        (main)
-        │
-        ▼
-TimeEnginePlayerBridge          (main) → Media3
-```
+## Debug tip
 
-Host:
-
-```text
-Media3 / LiveData (main)
-        │
-        ▼
-HostSetPublisher.publish*       (main)
-        │
-        ▼
-Firebase write                  (async network)
-```
-
-Upload:
-
-```text
-Main (user plays track)
-        │
-        ▼
-PartyTrackUploader.io           (background)
-        │  DomainThreads.runOnMain
-        ▼
-LiveData status → host handoff  (main)
-```
-
----
-
-## 3. EQ / engine recreate
-
-| Event | Thread | Notes |
-|-------|--------|-------|
-| User moves EQ knob | Main | `EqDspApplicator` on main |
-| Output route change | Main (monitor callback may post) | Re-apply profile on main |
-| Player session recreate | Main | Re-bind DSP after Media3 ready on main |
-
-Do not apply EQ from the upload thread or Firebase worker.
-
----
-
-## 4. API
-
-```java
-DomainThreads.runOnMain(() -> { /* LiveData + Media3 */ });
-DomainThreads.runOnMainAtFront(...); // urgent transport
-DomainThreads.io("party-upload").execute(...);
-DomainThreads.assertMain("TimeEnginePlayerBridge.seek");
-```
-
----
-
-## 5. Done criteria
-
-- [x] Shared `DomainThreads` helper  
-- [x] Guest sync + bridge transport assert/post main  
-- [x] Uploader / venue probe stay on IO, results on main  
-- [x] This document matches runtime  
+Filter logcat for `DomainThreads` and `PlaybackStateManager` when diagnosing thread issues.

@@ -77,7 +77,7 @@ public final class DomainThreads {
     }
 
     /**
-     * Debug/assert: log error if not main (does not crash release builds).
+     * Diagnostic: log error if not main (does not crash release builds).
      */
     public static void assertMain(@NonNull String where) {
         if (!isMainThread()) {
@@ -85,6 +85,14 @@ public final class DomainThreads {
                     + " (was " + Thread.currentThread().getName() + ")",
                     new IllegalStateException("not main: " + where));
         }
+    }
+
+    /**
+     * Media3 transport boundary: always execute on main.
+     * Prefer this over raw callback invocation from background workers.
+     */
+    public static void runTransport(@NonNull Runnable action) {
+        runOnMainAtFront(action);
     }
 
     /**
