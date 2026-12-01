@@ -64,8 +64,14 @@ public final class AppContainer {
         this.songRepository = SongRepository.create();
         SongRepository.install(songRepository);
         this.partySession = new FirebasePartySession(appContext);
-        // §7 Party media: edit PartyMediaConfig (or switch backend to R2 for prod)
-        this.partyMediaConfig = PartyMediaConfig.debugDefaults();
+        // Debug uses Supabase test defaults; release selects R2 without debug keys.
+        this.partyMediaConfig = PartyMediaConfig.forRuntime(
+                com.giga.tech1000.heartbeatz.BuildConfig.DEBUG);
+        if (!partyMediaConfig.isConfigured()) {
+            android.util.Log.w("AppContainer",
+                    "Party media backend not fully configured (backend="
+                            + partyMediaConfig.backend + ")");
+        }
         this.partyMediaStore = PartyMediaStoreProvider.create(partyMediaConfig);
         this.partyTrackUploader = new PartyTrackUploader(partyMediaStore);
         this.partyMediaLifecycle = new PartyMediaLifecycle(partyMediaStore);

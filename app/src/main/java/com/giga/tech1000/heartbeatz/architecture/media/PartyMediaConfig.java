@@ -73,6 +73,26 @@ public final class PartyMediaConfig {
         return new PartyMediaConfig();
     }
 
+    /**
+     * Debug → Supabase testing defaults.
+     * Release → Cloudflare R2 target with empty secrets (must be filled via
+     * build config / remote config; never use debug Supabase keys in release).
+     */
+    @NonNull
+    public static PartyMediaConfig forRuntime(boolean debugBuild) {
+        if (debugBuild) {
+            return debugDefaults();
+        }
+        PartyMediaConfig c = new PartyMediaConfig();
+        c.backend = Backend.CLOUDFLARE_R2;
+        // Do not carry debug Supabase credentials into release binaries.
+        c.supabaseUrl = "";
+        c.supabaseBucket = "";
+        c.supabaseApiKey = "";
+        // R2 fields stay as placeholders until production secrets are injected.
+        return c;
+    }
+
     public boolean isConfigured() {
         switch (backend) {
             case SUPABASE:
