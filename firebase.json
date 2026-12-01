@@ -1,5 +1,11 @@
 {
   "database": {
     "rules": "firebase.rules"
+  },
+  "emulators": {
+    "database": {
+      "port": 9000,
+      "host": "127.0.0.1"
+    }
   }
 }
