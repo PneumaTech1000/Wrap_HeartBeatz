@@ -5,7 +5,7 @@ import android.util.Log;
 import androidx.annotation.NonNull;
 
 /**
- * Factory: one place to switch Supabase ↔ R2 ↔ NoOp.
+ * Creates the active {@link PartyMediaStore} for party track storage.
  */
 public final class PartyMediaStoreProvider {
 
@@ -15,20 +15,14 @@ public final class PartyMediaStoreProvider {
 
     @NonNull
     public static PartyMediaStore create(@NonNull PartyMediaConfig config) {
-        switch (config.backend) {
-            case SUPABASE:
-                return new SupabasePartyMediaStore(config);
-            case CLOUDFLARE_R2:
-                if (!config.isConfigured()) {
-                    Log.w(TAG, "R2 selected but presignApiBaseUrl not set — using NoOp");
-                    return new NoOpPartyMediaStore();
-                }
-                return new R2PartyMediaStore(
-                        config,
-                        new HttpPresignedMediaAuth(config.presignApiBaseUrl));
-            case NOOP:
-            default:
-                return new NoOpPartyMediaStore();
+        if (config.backend == PartyMediaConfig.Backend.NOOP || !config.isConfigured()) {
+            if (config.backend != PartyMediaConfig.Backend.NOOP) {
+                Log.w(TAG, "Party media not configured (missing https presignApiBaseUrl) — NoOp store");
+            }
+            return new NoOpPartyMediaStore();
         }
+        return new R2PartyMediaStore(
+                config,
+                new HttpPresignedMediaAuth(config.presignApiBaseUrl));
     }
 }

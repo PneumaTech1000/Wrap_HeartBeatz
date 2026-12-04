@@ -1,0 +1,27 @@
+name = "heartbeatz-party-media"
+main = "src/index.ts"
+compatibility_date = "2024-11-12"
+compatibility_flags = ["nodejs_compat"]
+
+# Public Worker URL becomes PartyMediaConfig.presignApiBaseUrl (no trailing slash).
+# Example after deploy: https://heartbeatz-party-media.<your-subdomain>.workers.dev
+
+[vars]
+FIREBASE_PROJECT_ID = "heartbeatz-sample"
+R2_BUCKET = "heartbeatz-party-tracks"
+# S3 API endpoint: https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+R2_ENDPOINT = "https://REPLACE_ACCOUNT_ID.r2.cloudflarestorage.com"
+# Optional CDN / custom domain for playable URLs (empty = presigned GET)
+R2_PUBLIC_BASE_URL = ""
+# Firebase RTDB host, e.g. heartbeatz-sample-default-rtdb.firebaseio.com
+FIREBASE_DATABASE_HOST = "heartbeatz-sample-default-rtdb.firebaseio.com"
+SIGNED_URL_TTL_SECONDS = "3600"
+
+# Secrets (set once; never commit):
+#   npx wrangler secret put R2_ACCESS_KEY_ID
+#   npx wrangler secret put R2_SECRET_ACCESS_KEY
+#
+# Optional R2 binding (not required when using S3 presign with API tokens):
+# [[r2_buckets]]
+# binding = "PARTY_BUCKET"
+# bucket_name = "heartbeatz-party-tracks"

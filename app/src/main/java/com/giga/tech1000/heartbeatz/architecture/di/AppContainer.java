@@ -64,13 +64,14 @@ public final class AppContainer {
         this.songRepository = SongRepository.create();
         SongRepository.install(songRepository);
         this.partySession = new FirebasePartySession(appContext);
-        // Debug uses Supabase test defaults; release selects R2 without debug keys.
-        this.partyMediaConfig = PartyMediaConfig.forRuntime(
-                com.giga.tech1000.heartbeatz.BuildConfig.DEBUG);
-        if (!partyMediaConfig.isConfigured()) {
+        this.partyMediaConfig = PartyMediaConfig.fromBuildConfig(
+                com.giga.tech1000.heartbeatz.BuildConfig.PRESIGN_API_BASE_URL,
+                /* allowNoopWhenEmpty */ com.giga.tech1000.heartbeatz.BuildConfig.DEBUG);
+        if (!partyMediaConfig.isConfigured()
+                || partyMediaConfig.backend == PartyMediaConfig.Backend.NOOP) {
             android.util.Log.w("AppContainer",
-                    "Party media backend not fully configured (backend="
-                            + partyMediaConfig.backend + ")");
+                    "Party media: set PRESIGN_API_BASE_URL in local.properties "
+                            + "(Worker URL). backend=" + partyMediaConfig.backend);
         }
         this.partyMediaStore = PartyMediaStoreProvider.create(partyMediaConfig);
         this.partyTrackUploader = new PartyTrackUploader(partyMediaStore);

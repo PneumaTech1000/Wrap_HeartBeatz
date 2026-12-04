@@ -1,55 +1,46 @@
-# Party media — presigned R2 (production)
+# Party media — Cloudflare Workers + R2
 
-## Rule
+## Architecture
 
-**Never put Cloudflare R2 secret access keys in the Android app.**
+Android never holds R2 credentials. Uploads:
 
-| Environment | Mechanism |
-|-------------|-----------|
-| Debug | Supabase via `PartyMediaConfig.debugDefaults()` |
-| Release | `CLOUDFLARE_R2` + `presignApiBaseUrl` (HTTPS API) |
+1. Host signs in (Firebase Auth).
+2. App requests `POST {PRESIGN_API_BASE_URL}/v1/party-media/upload-grant` with the Firebase ID token.
+3. Worker verifies the token, confirms **party owner**, returns presigned PUT/GET/DELETE URLs.
+4. App PUTs the audio file to `uploadUrl`.
+5. Guests play `playableUrl` (member-gated refresh via `/playable-url`).
+6. Party end → host calls `/v1/party-media/delete-party`; Worker deletes `parties/{partyId}/` prefix.
 
-## Client flow
+## Deploy the Worker
 
-1. User signs in (Firebase Auth).
-2. Host uploads a party track → `R2PartyMediaStore` obtains a Firebase ID token.
-3. `HttpPresignedMediaAuth` calls `POST {presignApiBaseUrl}/v1/party-media/upload-grant`.
-4. Client **PUT**s the audio bytes to the returned `uploadUrl`.
-5. Guests play `playableUrl` (CDN or short-lived GET).
-6. Party end → `POST .../delete-party` (backend lists+deletes prefix).
+```bash
+cd workers/party-media
+npm install
 
-## Backend contract (JSON)
+# Edit wrangler.toml: R2_ENDPOINT, FIREBASE_DATABASE_HOST, R2_BUCKET
 
-```
-POST /v1/party-media/upload-grant
-Authorization: Bearer <firebase-id-token>
-{ "partyId", "trackId", "objectKeyHint", "mimeType", "contentLength" }
-→ { "objectKey", "uploadUrl", "playableUrl?", "deleteUrl?", "expiresAtEpochMs?" }
+npx wrangler secret put R2_ACCESS_KEY_ID
+npx wrangler secret put R2_SECRET_ACCESS_KEY
 
-POST /v1/party-media/playable-url  → { "playableUrl" }
-POST /v1/party-media/delete-url   → { "deleteUrl?" }
-POST /v1/party-media/delete-party → { "deletedCount" }
+npx wrangler deploy
 ```
 
-Server must verify:
+Create an R2 bucket (`heartbeatz-party-tracks`) and an R2 API token with Object Read & Write on that bucket. Put the S3 endpoint as `R2_ENDPOINT` (`https://<ACCOUNT_ID>.r2.cloudflarestorage.com`).
 
-- Token is a valid Firebase ID token
-- Caller is party **owner** (upload/delete) or **member** (playable GET)
-- Object keys stay under `parties/{partyId}/…`
+## Android config
 
-## Config
+In project-root `local.properties` (gitignored):
 
-```java
-PartyMediaConfig c = PartyMediaConfig.forRuntime(false);
-c.presignApiBaseUrl = "https://api.yourdomain.com";
-c.r2PublicBaseUrl = "https://media.yourdomain.com"; // optional CDN
+```
+PRESIGN_API_BASE_URL=https://heartbeatz-party-media.<subdomain>.workers.dev
 ```
 
-## Files
+Rebuild the app. `BuildConfig.PRESIGN_API_BASE_URL` is injected into `PartyMediaConfig`.
 
-| Class | Role |
-|-------|------|
-| `PresignedMediaAuth` | Interface |
-| `HttpPresignedMediaAuth` | HTTP client |
-| `R2PartyMediaStore` | PUT/DELETE using grants only |
-| `PartyMediaStoreProvider` | Wires R2 + Http auth when configured |
+## Firebase RTDB
+
+Party rules must allow the caller to read `ownerId`, `members/{uid}`, and `authenticatedUsers/{uid}` so the Worker can authorize with the user's ID token via the RTDB REST API.
+
+## Health
+
+`GET {worker}/health` → `{ "ok": true }`

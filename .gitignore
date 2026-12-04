@@ -20,4 +20,5 @@ local.properties
 .idea/
 **/build/
 **/.cxx/
-.claude/settings.local.json
+.claude/settings.local.jsonworkers/party-media/node_modules/
+workers/party-media/.wrangler/

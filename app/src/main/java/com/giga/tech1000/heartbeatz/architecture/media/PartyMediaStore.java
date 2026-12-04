@@ -9,23 +9,11 @@ import java.io.InputStream;
 import java.util.concurrent.Executor;
 
 /**
- * Abstraction over party track object storage.
- * Implementations: Supabase (test), Cloudflare R2 (prod), NoOp (local UI).
- * <p>
+ * Abstraction over party track object storage (Cloudflare R2 via presigned Worker).
  * Call from a background {@link Executor}; never block the main thread.
  */
 public interface PartyMediaStore {
 
-    /**
-     * Upload local audio for a party track.
-     *
-     * @param partyId   Firebase party id
-     * @param trackId   app track / media store id
-     * @param file      local file (or use {@link #upload(String, String, InputStream, String, long, ProgressListener)})
-     * @param mimeType  e.g. audio/mpeg
-     * @param contentHash optional dedupe hash (SHA-256 hex); may be used in object key
-     * @param progress  optional 0..1 callbacks on calling executor
-     */
     @NonNull
     PartyMediaObject upload(
             @NonNull String partyId,
@@ -47,16 +35,10 @@ public interface PartyMediaStore {
             @Nullable ProgressListener progress
     ) throws IOException;
 
-    /** Best-effort delete of a single object. */
     void delete(@NonNull String objectKey) throws IOException;
 
-    /** Best-effort delete of parties/{partyId}/ prefix when party ends. */
     void deletePartyPrefix(@NonNull String partyId) throws IOException;
 
-    /**
-     * Refresh a playable URL if the backend uses short-lived signed URLs.
-     * Default: return existing mediaUrl.
-     */
     @NonNull
     default String resolvePlayableUrl(@NonNull PartyMediaObject object) throws IOException {
         return object.mediaUrl;
