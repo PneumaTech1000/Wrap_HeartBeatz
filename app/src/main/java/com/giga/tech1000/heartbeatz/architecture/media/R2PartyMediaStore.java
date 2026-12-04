@@ -3,6 +3,11 @@ package com.giga.tech1000.heartbeatz.architecture.media;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.google.android.gms.tasks.Tasks;
+import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.FirebaseUser;
+import com.google.firebase.auth.GetTokenResult;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -19,24 +24,20 @@ import okio.Okio;
 import okio.Source;
 
 /**
- * Cloudflare R2 backend (production) via S3-compatible HTTPS PUT.
- * <p>
- * <b>Migration from Supabase:</b> set {@link PartyMediaConfig#backend} to
- * {@link PartyMediaConfig.Backend#CLOUDFLARE_R2} and fill R2 fields. Same
- * {@link PartyMediaKeys} layout keeps paths portable.
- * <p>
- * Full AWS SigV4 signing should be added before production traffic (or upload
- * via your backend that returns presigned PUTs). This class uses a simple
- * PUT when the bucket accepts the request with static keys for early bring-up;
- * replace {@link #authorizedPut} with SigV4 or presigned URL when hardening.
+ * Cloudflare R2 via backend-issued presigned URLs only.
+ * The Android client never embeds R2 secret access keys.
  */
 public final class R2PartyMediaStore implements PartyMediaStore {
 
-    private final PartyMediaConfig config;
-    private final OkHttpClient http;
+    @NonNull private final PartyMediaConfig config;
+    @NonNull private final PresignedMediaAuth auth;
+    @NonNull private final OkHttpClient http;
 
-    public R2PartyMediaStore(@NonNull PartyMediaConfig config) {
+    public R2PartyMediaStore(
+            @NonNull PartyMediaConfig config,
+            @NonNull PresignedMediaAuth auth) {
         this.config = config;
+        this.auth = auth;
         this.http = new OkHttpClient.Builder()
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(5, TimeUnit.MINUTES)
@@ -70,20 +71,28 @@ public final class R2PartyMediaStore implements PartyMediaStore {
             @Nullable ProgressListener progress) throws IOException {
 
         if (!config.isConfigured()) {
-            throw new IOException("R2 not configured — edit PartyMediaConfig r2* fields");
+            throw new IOException(
+                    "R2 not configured — set PartyMediaConfig.presignApiBaseUrl "
+                            + "(backend mints presigned URLs; no client secrets)");
         }
 
-        String objectKey = PartyMediaKeys.trackKey(partyId, trackId, contentHash, "track.mp3");
-        String putUrl = trimSlash(config.r2Endpoint) + "/" + config.r2Bucket + "/" + objectKey;
+        String objectKeyHint = PartyMediaKeys.trackKey(partyId, trackId, contentHash, "track.mp3");
+        String idToken = requireIdToken();
+        PresignedUploadGrant grant = auth.requestUpload(
+                partyId, trackId, objectKeyHint, mimeType, contentLength, idToken);
+        if (grant.isExpired(System.currentTimeMillis())) {
+            throw new IOException("presigned upload URL already expired");
+        }
 
         MediaType mediaType = MediaType.parse(mimeType);
-        if (mediaType == null) mediaType = MediaType.parse("application/octet-stream");
-
-        final MediaType mMediaType = mediaType;
+        if (mediaType == null) {
+            mediaType = MediaType.parse("application/octet-stream");
+        }
+        final MediaType resolvedType = mediaType;
         RequestBody body = new RequestBody() {
             @Override
             public MediaType contentType() {
-                return mMediaType;
+                return resolvedType;
             }
 
             @Override
@@ -105,55 +114,94 @@ public final class R2PartyMediaStore implements PartyMediaStore {
                             progress.onProgress(Math.min(1f, written / (float) total));
                         }
                     }
-                    if (progress != null) progress.onProgress(1f);
+                    if (progress != null) {
+                        progress.onProgress(1f);
+                    }
                 }
             }
         };
 
-        authorizedPut(putUrl, body);
-
-        String mediaUrl;
-        if (config.r2PublicBaseUrl != null && !config.r2PublicBaseUrl.isEmpty()) {
-            mediaUrl = trimSlash(config.r2PublicBaseUrl) + "/" + objectKey;
-        } else {
-            mediaUrl = putUrl; // replace with presigned GET in production
-        }
-        return new PartyMediaObject(objectKey, mediaUrl, contentHash, contentLength);
-    }
-
-    private void authorizedPut(@NonNull String putUrl, @NonNull RequestBody body) throws IOException {
-        // TODO(production): AWS SigV4 or presigned URL from your backend.
-        // Placeholders: access key headers are NOT sufficient for real R2 without signing.
-        Request request = new Request.Builder()
-                .url(putUrl)
+        Request put = new Request.Builder()
+                .url(grant.uploadUrl)
                 .put(body)
-                .header("Content-Type", body.contentType() != null
-                        ? body.contentType().toString()
-                        : "application/octet-stream")
                 .build();
-        try (Response response = http.newCall(request).execute()) {
+        try (Response response = http.newCall(put).execute()) {
             if (!response.isSuccessful()) {
                 String err = response.body() != null ? response.body().string() : "";
-                throw new IOException(
-                        "R2 upload HTTP " + response.code() + ": " + err
-                                + " — implement SigV4/presign (see CLOUD_MEDIA.md)");
+                throw new IOException("R2 presigned PUT HTTP " + response.code() + ": " + err);
+            }
+        }
+
+        String mediaUrl = grant.playableUrl;
+        if (mediaUrl == null || mediaUrl.isEmpty()) {
+            if (config.r2PublicBaseUrl != null && !config.r2PublicBaseUrl.isEmpty()) {
+                mediaUrl = trimSlash(config.r2PublicBaseUrl) + "/" + grant.objectKey;
+            } else {
+                mediaUrl = auth.requestPlayableUrl(grant.objectKey, idToken);
+            }
+        }
+        return new PartyMediaObject(grant.objectKey, mediaUrl, contentHash, contentLength);
+    }
+
+    @Override
+    public void delete(@NonNull String objectKey) throws IOException {
+        String idToken = requireIdToken();
+        String deleteUrl = auth.requestDeleteUrl(objectKey, idToken);
+        if (deleteUrl == null || deleteUrl.isEmpty()) {
+            return;
+        }
+        Request request = new Request.Builder().url(deleteUrl).delete().build();
+        try (Response response = http.newCall(request).execute()) {
+            if (!response.isSuccessful() && response.code() != 404) {
+                throw new IOException("R2 presigned DELETE HTTP " + response.code());
             }
         }
     }
 
     @Override
-    public void delete(@NonNull String objectKey) throws IOException {
-        // TODO: SigV4 DELETE or backend call
+    public void deletePartyPrefix(@NonNull String partyId) throws IOException {
+        String idToken = requireIdToken();
+        int deleted = auth.requestDeletePartyPrefix(partyId, idToken);
+        android.util.Log.i("R2PartyMediaStore",
+                "deletePartyPrefix party=" + partyId + " deleted=" + deleted);
     }
 
+    @NonNull
     @Override
-    public void deletePartyPrefix(@NonNull String partyId) throws IOException {
-        // Prefer R2 lifecycle rules + backend batch delete
+    public String resolvePlayableUrl(@NonNull PartyMediaObject object) throws IOException {
+        if (object.mediaUrl != null && !object.mediaUrl.isEmpty()
+                && config.r2PublicBaseUrl != null && !config.r2PublicBaseUrl.isEmpty()
+                && object.mediaUrl.startsWith(trimSlash(config.r2PublicBaseUrl))) {
+            return object.mediaUrl;
+        }
+        return auth.requestPlayableUrl(object.objectKey, requireIdToken());
+    }
+
+    @NonNull
+    private static String requireIdToken() throws IOException {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user == null) {
+            throw new IOException("Signed-in Firebase user required for party media");
+        }
+        try {
+            GetTokenResult result = Tasks.await(user.getIdToken(false));
+            String token = result != null ? result.getToken() : null;
+            if (token == null || token.isEmpty()) {
+                throw new IOException("Empty Firebase ID token");
+            }
+            return token;
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("Failed to obtain Firebase ID token", e);
+        }
     }
 
     @NonNull
     private static String trimSlash(@NonNull String s) {
-        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        if (s.endsWith("/")) {
+            return s.substring(0, s.length() - 1);
+        }
         return s;
     }
 }

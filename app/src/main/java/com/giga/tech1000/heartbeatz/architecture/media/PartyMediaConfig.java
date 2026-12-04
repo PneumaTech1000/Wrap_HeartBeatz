@@ -53,11 +53,15 @@ public final class PartyMediaConfig {
     @NonNull
     public String r2Bucket = "heartbeatz-party-tracks";
 
+    /** @deprecated Never ship in the client. Use {@link #presignApiBaseUrl}. */
+    @Deprecated
     @NonNull
-    public String r2AccessKeyId = "YOUR_R2_ACCESS_KEY_ID";
+    public String r2AccessKeyId = "";
 
+    /** @deprecated Never ship in the client. Use {@link #presignApiBaseUrl}. */
+    @Deprecated
     @NonNull
-    public String r2SecretAccessKey = "YOUR_R2_SECRET_ACCESS_KEY";
+    public String r2SecretAccessKey = "";
 
     /**
      * Public or custom domain for playback URLs if objects are public via CDN.
@@ -66,7 +70,15 @@ public final class PartyMediaConfig {
     @NonNull
     public String r2PublicBaseUrl = "";
 
-    /** Signed URL lifetime for guests (seconds). */
+    /**
+     * HTTPS base of the backend that mints presigned R2 URLs
+     * (e.g. https://api.example.com). Required for production R2 —
+     * secret access keys must not ship in the app.
+     */
+    @NonNull
+    public String presignApiBaseUrl = "";
+
+    /** Signed URL lifetime for guests (seconds) — enforced server-side. */
     public long signedUrlTtlSeconds = 3600;
 
     public static PartyMediaConfig debugDefaults() {
@@ -89,7 +101,10 @@ public final class PartyMediaConfig {
         c.supabaseUrl = "";
         c.supabaseBucket = "";
         c.supabaseApiKey = "";
-        // R2 fields stay as placeholders until production secrets are injected.
+        // Set presignApiBaseUrl to your API that returns R2 presigned URLs.
+        c.presignApiBaseUrl = "";
+        c.r2AccessKeyId = "";
+        c.r2SecretAccessKey = "";
         return c;
     }
 
@@ -100,9 +115,11 @@ public final class PartyMediaConfig {
                         && !supabaseApiKey.contains("YOUR_")
                         && !supabaseBucket.isEmpty();
             case CLOUDFLARE_R2:
-                return !r2Endpoint.contains("YOUR_")
-                        && !r2AccessKeyId.contains("YOUR_")
-                        && !r2SecretAccessKey.contains("YOUR_");
+                // Production path: backend presign API only (no client R2 secrets).
+                return presignApiBaseUrl != null
+                        && !presignApiBaseUrl.isEmpty()
+                        && !presignApiBaseUrl.contains("YOUR_")
+                        && presignApiBaseUrl.startsWith("https://");
             case NOOP:
             default:
                 return true;
