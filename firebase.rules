@@ -46,7 +46,7 @@
           ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
           "$memberId": {
             ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || ($memberId === auth.uid && (data.exists() || !root.child('parties').child($partyId).child('passwordProtected').val() || newData.child('joinPin').val() === root.child('parties').child($partyId).child('pin').val())))",
+            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || ($memberId === auth.uid && (data.exists() || root.child('parties').child($partyId).child('passwordProtected').val() !== true || newData.child('joinPin').val() === root.child('parties').child($partyId).child('pin').val())))",
             ".validate": "!newData.exists() || (newData.hasChild('userId') && newData.child('userId').val() === $memberId)"
           }
         },
