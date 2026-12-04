@@ -21,6 +21,7 @@ import com.google.firebase.database.ValueEventListener;
 import java.io.File;
 import java.util.HashMap;
 import java.util.Map;
+import java.security.SecureRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -39,6 +40,7 @@ public final class VenueCoordinator {
     @Nullable private VenueHttpServer server;
     @Nullable private String hostPartyId;
     private boolean hosting;
+    @Nullable private String sessionAccessToken;
     private int boundPort = DEFAULT_PORT;
     @Nullable private String boundIp;
 
@@ -90,6 +92,8 @@ public final class VenueCoordinator {
             this.server = s;
             this.boundPort = port;
             this.boundIp = ip;
+            this.sessionAccessToken = newSessionToken();
+            s.setSessionToken(sessionAccessToken);
             acquireLocks();
             publishVenueEnabled(partyId, ip, port);
             venueActive.postValue(true);
@@ -119,6 +123,7 @@ public final class VenueCoordinator {
         hosting = false;
         hostPartyId = null;
         boundIp = null;
+        sessionAccessToken = null;
         venueActive.postValue(false);
     }
 
@@ -134,13 +139,21 @@ public final class VenueCoordinator {
     public String lanTrackUrl(@Nullable String trackId) {
         if (trackId == null || trackId.isEmpty()) return null;
         VenueMeta meta = venueLive.getValue();
+        String token = null;
+        String base = null;
         if (meta != null && meta.enabled && meta.baseUrl != null) {
-            return meta.baseUrl + "/party/track/" + trackId;
+            base = meta.baseUrl;
+            token = meta.accessToken;
+        } else if (hosting && boundIp != null) {
+            base = "http://" + boundIp + ":" + boundPort;
+            token = sessionAccessToken;
         }
-        if (hosting && boundIp != null) {
-            return "http://" + boundIp + ":" + boundPort + "/party/track/" + trackId;
+        if (base == null) return null;
+        String url = base + "/party/track/" + trackId;
+        if (token != null && !token.isEmpty()) {
+            url = url + "?token=" + android.net.Uri.encode(token);
         }
-        return null;
+        return url;
     }
 
     /** Guest: observe host venue advertisement. */
@@ -198,6 +211,9 @@ public final class VenueCoordinator {
         map.put("ip", ip);
         map.put("port", port);
         map.put("baseUrl", "http://" + ip + ":" + port);
+        if (sessionAccessToken != null) {
+            map.put("accessToken", sessionAccessToken);
+        }
         map.put("updatedAt", ServerValue.TIMESTAMP);
         FirebaseDatabase.getInstance()
                 .getReference(PartyFirebasePaths.PARTIES)
@@ -210,7 +226,19 @@ public final class VenueCoordinator {
         meta.ip = ip;
         meta.port = port;
         meta.baseUrl = "http://" + ip + ":" + port;
+        meta.accessToken = sessionAccessToken;
         venueLive.postValue(meta);
+    }
+
+    @NonNull
+    private static String newSessionToken() {
+        byte[] bytes = new byte[24];
+        new SecureRandom().nextBytes(bytes);
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
     }
 
     private void publishVenueDisabled(@NonNull String partyId) {
@@ -264,6 +292,8 @@ public final class VenueCoordinator {
         @Nullable public String ip;
         public int port;
         @Nullable public String baseUrl;
+        /** Opaque bearer shared with party members via Firebase (membership-gated). */
+        @Nullable public String accessToken;
         @Nullable public Object updatedAt;
 
         public VenueMeta() {}

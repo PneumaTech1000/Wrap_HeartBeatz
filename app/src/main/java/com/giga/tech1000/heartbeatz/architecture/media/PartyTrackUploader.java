@@ -1,7 +1,6 @@
 package com.giga.tech1000.heartbeatz.architecture.media;
 
-import android.os.Handler;
-import android.os.Looper;
+import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
 import android.util.Log;
 
 import androidx.annotation.MainThread;
@@ -49,7 +48,6 @@ public final class PartyTrackUploader {
         t.setPriority(Thread.NORM_PRIORITY - 1);
         return t;
     });
-    private final Handler main = new Handler(Looper.getMainLooper());
     private final MutableLiveData<Status> statusLive = new MutableLiveData<>(Status.idle());
 
     public PartyTrackUploader(@NonNull PartyMediaStore store) {
@@ -89,7 +87,7 @@ public final class PartyTrackUploader {
     }
 
     private void post(@NonNull Status s) {
-        main.post(() -> statusLive.setValue(s));
+        DomainThreads.runOnMain(() -> statusLive.setValue(s));
     }
 
     public void shutdown() {

@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * Firebase RTDB discovery of open parties under {@code /parties}.
+ * Firebase RTDB discovery under {@code /party_discovery} (no secrets).
  * Owns only the child listener + discovered list LiveData.
  */
 public final class PartyDiscoveryController {

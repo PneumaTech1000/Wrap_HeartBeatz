@@ -1,7 +1,6 @@
 package com.giga.tech1000.heartbeatz.architecture.timeengine;
 
-import android.os.Handler;
-import android.os.Looper;
+import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -56,7 +55,6 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
     private static final long BIAS_STEP_CAP_MS = 400L;
 
     private final TimeEngine engine;
-    private final Handler main = new Handler(Looper.getMainLooper());
 
     @Nullable private PlaybackStateRepository playback;
     @Nullable private String lastMediaUrl;
@@ -98,7 +96,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
             // Host paused: stay buffered & silent — never force-release into play
             if (latest != null && !latest.isPlaying) {
                 forceSilent();
-                main.postDelayed(this, 500L);
+                DomainThreads.postOnMainDelayed(this, 500L);
                 return;
             }
             long now = SystemClock.elapsedRealtime();
@@ -107,7 +105,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
                     : engine.msUntilRelease();
             if (untilFrozen > 50) {
                 long delay = Math.min(Math.max(untilFrozen / 2, ARM_POLL_MS), 250L);
-                main.postDelayed(this, delay);
+                DomainThreads.postOnMainDelayed(this, delay);
                 return;
             }
             tryRelease();
@@ -122,7 +120,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
                 return;
             }
             applyLockedCorrection();
-            main.postDelayed(this, CORRECT_INTERVAL_MS);
+            DomainThreads.postOnMainDelayed(this, CORRECT_INTERVAL_MS);
         }
     };
 
@@ -135,7 +133,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
                 return;
             }
             logDriftSample();
-            main.postDelayed(this, DRIFT_LOG_INTERVAL_MS);
+            DomainThreads.postOnMainDelayed(this, DRIFT_LOG_INTERVAL_MS);
         }
     };
 
@@ -159,10 +157,10 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
 
     public void reset() {
         loopsActive = false;
-        main.removeCallbacks(armLoop);
-        main.removeCallbacks(correctLoop);
-        main.removeCallbacks(driftLogLoop);
-        main.removeCallbacksAndMessages(null);
+        DomainThreads.removeCallbacks(armLoop);
+        DomainThreads.removeCallbacks(correctLoop);
+        DomainThreads.removeCallbacks(driftLogLoop);
+        DomainThreads.removeAllMainCallbacks();
         forceSilent();
         lastMediaUrl = null;
         lastScheduleId = -1L;
@@ -183,9 +181,9 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
         if (loopsActive) {
             reset();
         } else {
-            main.removeCallbacks(armLoop);
-            main.removeCallbacks(correctLoop);
-            main.removeCallbacksAndMessages(null);
+            DomainThreads.removeCallbacks(armLoop);
+            DomainThreads.removeCallbacks(correctLoop);
+            DomainThreads.removeAllMainCallbacks();
             lastMediaUrl = null;
             lastScheduleId = -1L;
             releasePosted = false;
@@ -206,6 +204,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
     @MainThread
     @Override
     public void onAnchor(@NonNull TimeAnchor anchor) {
+        DomainThreads.assertMain("TimeEnginePlayerBridge.onAnchor");
         if (!loopsActive) {
             loopsActive = true;
             engine.startSession();
@@ -255,8 +254,8 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
             }
             // Keep arm loop alive
             if (phase == TimeEnginePhase.ARMED) {
-                main.removeCallbacks(armLoop);
-                main.post(armLoop);
+                DomainThreads.removeCallbacks(armLoop);
+                DomainThreads.runOnMain(armLoop);
             }
             return;
         }
@@ -306,8 +305,8 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
                         guardedPlay();
                         lockedSinceMonoMs = now;
                         engine.setPhase(TimeEnginePhase.LOCKED);
-                        main.removeCallbacks(correctLoop);
-                        main.postDelayed(correctLoop, LOCKED_GRACE_MS);
+                        DomainThreads.removeCallbacks(correctLoop);
+                        DomainThreads.postOnMainDelayed(correctLoop, LOCKED_GRACE_MS);
                         PartyLog.i("TimeEnginePlayerBridge", "STALE→LOCKED free-run ideal=" + ideal);
                     } catch (Exception e) {
                         rearmOnce(anchor, "stale-recovery");
@@ -353,7 +352,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
         }
 
         engine.setPhase(TimeEnginePhase.BUFFERING);
-        main.postDelayed(() -> {
+        DomainThreads.postOnMainDelayed(() -> {
             if (!loopsActive || playback == null) return;
             if (engine.phase() != TimeEnginePhase.BUFFERING
                     && engine.phase() != TimeEnginePhase.LOADING) {
@@ -373,8 +372,8 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
             frozenReleaseMonoMs = now + liveUntil;
             if (anchor.hasTitle()) metaReadyNotified = true;
             releasePosted = false;
-            main.removeCallbacks(armLoop);
-            main.post(armLoop);
+            DomainThreads.removeCallbacks(armLoop);
+            DomainThreads.runOnMain(armLoop);
             PartyLog.i("TimeEnginePlayerBridge", "ARMED frozenReleaseIn=" + liveUntil
                     + "ms liveUntil=" + engine.msUntilRelease()
                     + " ideal=" + engine.idealTrackPositionMs());
@@ -414,8 +413,8 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
         armedSinceMonoMs = now2;
         // Short re-arm window after recovery (do not wait full lookahead again)
         frozenReleaseMonoMs = now2 + SEEK_SETTLE_MS;
-        main.removeCallbacks(armLoop);
-        main.postDelayed(armLoop, SEEK_SETTLE_MS);
+        DomainThreads.removeCallbacks(armLoop);
+        DomainThreads.postOnMainDelayed(armLoop, SEEK_SETTLE_MS);
         PartyLog.i("TimeEnginePlayerBridge", "rearm (" + reason + ") ideal=" + ideal);
     }
 
@@ -423,13 +422,13 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
         if (releasePosted || playback == null) return;
         TimeAnchor a = engine.latestAnchor();
         if (a == null) {
-            main.postDelayed(armLoop, ARM_POLL_MS);
+            DomainThreads.postOnMainDelayed(armLoop, ARM_POLL_MS);
             return;
         }
 
         if (!a.isPlaying) {
             forceSilent();
-            main.postDelayed(armLoop, 250);
+            DomainThreads.postOnMainDelayed(armLoop, 250);
             return;
         }
 
@@ -440,12 +439,12 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
 
         // Seek still settling — wait
         if (sinceSeek < SEEK_SETTLE_MS) {
-            main.postDelayed(armLoop, SEEK_SETTLE_MS - sinceSeek);
+            DomainThreads.postOnMainDelayed(armLoop, SEEK_SETTLE_MS - sinceSeek);
             return;
         }
 
         if (ideal < 0) {
-            main.postDelayed(armLoop, ARM_POLL_MS);
+            DomainThreads.postOnMainDelayed(armLoop, ARM_POLL_MS);
             return;
         }
 
@@ -454,7 +453,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
 
         // local==0 often means Media3 has not reported position yet — wait, do not spam seek
         if (local <= 0 && armedFor < 2_500L) {
-            main.postDelayed(armLoop, ARM_POLL_MS);
+            DomainThreads.postOnMainDelayed(armLoop, ARM_POLL_MS);
             return;
         }
 
@@ -482,7 +481,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
                 doRelease(ideal);
                 return;
             }
-            main.postDelayed(armLoop, ARM_POLL_MS);
+            DomainThreads.postOnMainDelayed(armLoop, ARM_POLL_MS);
             return;
         }
 
@@ -492,7 +491,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
     private void doRelease(long ideal) {
         if (releasePosted || playback == null) return;
         releasePosted = true;
-        main.removeCallbacks(armLoop);
+        DomainThreads.removeCallbacks(armLoop);
 
         try {
             // Only seek if clearly off; avoid double-seek click at unlock
@@ -509,7 +508,7 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
             releasePosted = false;
             engine.setPhase(TimeEnginePhase.STALE);
             lastStaleMonoMs = SystemClock.elapsedRealtime();
-            main.postDelayed(armLoop, 1_000L);
+            DomainThreads.postOnMainDelayed(armLoop, 1_000L);
             return;
         }
 
@@ -517,12 +516,12 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
         engine.setPhase(TimeEnginePhase.LOCKED);
         readyForUi.postValue(true);
         metaReadyNotified = true;
-        main.removeCallbacks(correctLoop);
-        main.removeCallbacks(driftLogLoop);
+        DomainThreads.removeCallbacks(correctLoop);
+        DomainThreads.removeCallbacks(driftLogLoop);
         // Start correction after grace so first seconds are clean audio
-        main.postDelayed(correctLoop, LOCKED_GRACE_MS);
+        DomainThreads.postOnMainDelayed(correctLoop, LOCKED_GRACE_MS);
         // Epoch validation logger (does not seek / pause)
-        main.postDelayed(driftLogLoop, DRIFT_LOG_INTERVAL_MS);
+        DomainThreads.postOnMainDelayed(driftLogLoop, DRIFT_LOG_INTERVAL_MS);
         PartyLog.i("TimeEnginePlayerBridge", "RELEASE ok ideal=" + ideal
                 + " local=" + safePos()
                 + " mono=" + SystemClock.elapsedRealtime());
@@ -823,6 +822,12 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
             }
             return;
         }
+        if (!DomainThreads.isMainThread()) {
+            final long pos = positionMs;
+            DomainThreads.runOnMainAtFront(() -> guardedSeek(pos));
+            return;
+        }
+        DomainThreads.assertMain("TimeEnginePlayerBridge.guardedSeek");
         try {
             playback.seekTo(positionMs);
         } catch (Exception e) {
@@ -833,6 +838,11 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
 
     private void guardedPlay() {
         if (!transportAllowed() || playback == null) return;
+        if (!DomainThreads.isMainThread()) {
+            DomainThreads.runOnMainAtFront(this::guardedPlay);
+            return;
+        }
+        DomainThreads.assertMain("TimeEnginePlayerBridge.guardedPlay");
         try {
             if (!playback.isPlayingSync()) {
                 playback.play();
@@ -845,6 +855,11 @@ public final class TimeEnginePlayerBridge implements GuestPlayheadExecutor {
 
     private void guardedPause() {
         if (!transportAllowed() || playback == null) return;
+        if (!DomainThreads.isMainThread()) {
+            DomainThreads.runOnMainAtFront(this::guardedPause);
+            return;
+        }
+        DomainThreads.assertMain("TimeEnginePlayerBridge.guardedPause");
         try {
             playback.pause();
             playback.setPlaybackSpeed(1.0f);

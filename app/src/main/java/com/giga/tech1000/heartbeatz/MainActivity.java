@@ -3,6 +3,7 @@ package com.giga.tech1000.heartbeatz;
 import android.content.Intent;
 import android.util.Log;
 import android.os.Bundle;
+import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
 import android.view.WindowManager;
 import android.view.View;
 import android.widget.Toast;
@@ -54,6 +55,7 @@ import com.google.firebase.auth.FirebaseUser;
 public class MainActivity extends AppCompatActivity implements DrawerController {
 
     private PermissionManager permissionManager;
+    private boolean partyInviteConsumed;
     private UIThread uiThread;
 
     // Using a volatile boolean is safer for checks across different threads/callbacks.
@@ -102,6 +104,9 @@ public class MainActivity extends AppCompatActivity implements DrawerController 
 
         setContentView(R.layout.activity_main);
         setupAppDrawer();
+
+        // Cold-start deep links / SHOW_PARTY (onNewIntent covers warm start)
+        handleIntent(getIntent());
 
         // Edge-to-edge: pad content for nav/gesture bars; leave status-bar insets for toolbars.
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content), (v, insets) -> {
@@ -182,10 +187,11 @@ public class MainActivity extends AppCompatActivity implements DrawerController 
     @Override
     public void onConfigurationChanged(@NonNull android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        // uiMode theme toggle: do NOT recreate activity — prevents mini-player expand / panel jumps
+        // Only uiMode is listed in the manifest. Orientation / density changes recreate
+        // the Activity so layouts and resources stay correct. Theme toggles stay in-process
+        // to avoid mini-player / panel jump regressions.
         android.util.Log.d("MainActivity", "onConfigurationChanged uiMode="
                 + (newConfig.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK));
-        // Re-apply window background / status bar for new theme colors
         try {
             int surface = com.google.android.material.color.MaterialColors.getColor(
                     this, com.google.android.material.R.attr.colorSurface, android.graphics.Color.BLACK);
@@ -376,25 +382,37 @@ public class MainActivity extends AppCompatActivity implements DrawerController 
         if (intent == null) return;
 
         if ("com.heartbeatz.party.SHOW_PARTY".equals(intent.getAction())) {
-            if (uiThread != null && uiThread.getNavigationPanel() != null) {
-                uiThread.getNavigationPanel().selectTab(R.id.nav_party);
-            }
+            DomainThreads.runOnMain(() -> {
+                if (uiThread != null && uiThread.getNavigationPanel() != null) {
+                    uiThread.getNavigationPanel().selectTab(R.id.nav_party);
+                }
+            });
             return;
         }
 
         // Deep link: heartbeatz://party/{id}?pin=  or https://heartbeatz.app/party/{id}
         if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
-            QrCodeUtil.PartyInvite invite = QrCodeUtil.parseInvite(intent.getData().toString());
+            String dataStr = intent.getData().toString();
+            QrCodeUtil.PartyInvite invite = QrCodeUtil.parseInvite(dataStr);
             if (invite != null && invite.partyId != null) {
-                if (uiThread != null && uiThread.getNavigationPanel() != null) {
-                    uiThread.getNavigationPanel().selectTab(R.id.nav_party);
+                // Idempotent: same Intent must not re-open party UI twice
+                if (intent.getBooleanExtra("party_invite_handled", false)) {
+                    return;
                 }
-                PartyAnalytics.partyJoinAttempt(true);
                 intent.putExtra("party_invite_id", invite.partyId);
                 if (invite.pin != null) intent.putExtra("party_invite_pin", invite.pin);
                 if (invite.partyName != null) intent.putExtra("party_invite_name", invite.partyName);
-                // FragmentParty reads pending extras via activity intent on resume
+                intent.putExtra("party_invite_handled", true);
                 setIntent(intent);
+                PartyAnalytics.partyJoinAttempt(true);
+                Runnable openParty = () -> {
+                    if (uiThread != null && uiThread.getNavigationPanel() != null) {
+                        uiThread.getNavigationPanel().selectTab(R.id.nav_party);
+                    }
+                };
+                DomainThreads.runOnMain(openParty);
+                // Nav panel may not exist yet on cold start — retry once
+                DomainThreads.postOnMainDelayed(openParty, 400);
                 Toast.makeText(this, "Opening party invite…", Toast.LENGTH_SHORT).show();
             }
         }

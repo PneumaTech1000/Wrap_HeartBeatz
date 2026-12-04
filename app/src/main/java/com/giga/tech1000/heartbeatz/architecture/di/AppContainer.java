@@ -69,8 +69,15 @@ public final class AppContainer {
         this.songRepository = SongRepository.create();
         SongRepository.install(songRepository);
         this.partySession = new FirebasePartySession(appContext);
-        // §7 Party media: edit PartyMediaConfig (or switch backend to R2 for prod)
-        this.partyMediaConfig = PartyMediaConfig.debugDefaults();
+        this.partyMediaConfig = PartyMediaConfig.fromBuildConfig(
+                com.giga.tech1000.heartbeatz.BuildConfig.PRESIGN_API_BASE_URL,
+                /* allowNoopWhenEmpty */ com.giga.tech1000.heartbeatz.BuildConfig.DEBUG);
+        if (!partyMediaConfig.isConfigured()
+                || partyMediaConfig.backend == PartyMediaConfig.Backend.NOOP) {
+            android.util.Log.w("AppContainer",
+                    "Party media: set PRESIGN_API_BASE_URL in local.properties "
+                            + "(Worker URL). backend=" + partyMediaConfig.backend);
+        }
         this.partyMediaStore = PartyMediaStoreProvider.create(partyMediaConfig);
         this.partyTrackUploader = new PartyTrackUploader(partyMediaStore);
         this.partyMediaLifecycle = new PartyMediaLifecycle(partyMediaStore);

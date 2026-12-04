@@ -71,4 +71,12 @@ public final class PartyFirebaseSessionModel {
     public void setDisplayName(String displayName) {
         this.displayName = displayName;
     }
+
+    public String getJoinPin() {
+        return joinPin;
+    }
+
+    public void setJoinPin(String joinPin) {
+        this.joinPin = joinPin;
+    }
 }

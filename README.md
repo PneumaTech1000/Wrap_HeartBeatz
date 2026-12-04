@@ -51,7 +51,7 @@ MediaPlayerService (Media3 MediaLibraryService)
 
 - **JDK 21**
 - **Android Studio** (recent stable AGP)
-- **compileSdk / targetSdk 36**
+- **compileSdk / targetSdk 37**
 - **NDK** (for `Sound_Engine`; version pinned in that module’s `build.gradle`)
 
 ## Build & run

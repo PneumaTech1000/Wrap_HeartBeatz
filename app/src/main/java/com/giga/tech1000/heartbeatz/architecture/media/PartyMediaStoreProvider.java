@@ -1,24 +1,28 @@
 package com.giga.tech1000.heartbeatz.architecture.media;
 
+import android.util.Log;
+
 import androidx.annotation.NonNull;
 
 /**
- * Factory: one place to switch Supabase ↔ R2 ↔ NoOp.
+ * Creates the active {@link PartyMediaStore} for party track storage.
  */
 public final class PartyMediaStoreProvider {
+
+    private static final String TAG = "PartyMediaStoreProvider";
 
     private PartyMediaStoreProvider() {}
 
     @NonNull
     public static PartyMediaStore create(@NonNull PartyMediaConfig config) {
-        switch (config.backend) {
-            case SUPABASE:
-                return new SupabasePartyMediaStore(config);
-            case CLOUDFLARE_R2:
-                return new R2PartyMediaStore(config);
-            case NOOP:
-            default:
-                return new NoOpPartyMediaStore();
+        if (config.backend == PartyMediaConfig.Backend.NOOP || !config.isConfigured()) {
+            if (config.backend != PartyMediaConfig.Backend.NOOP) {
+                Log.w(TAG, "Party media not configured (missing https presignApiBaseUrl) — NoOp store");
+            }
+            return new NoOpPartyMediaStore();
         }
+        return new R2PartyMediaStore(
+                config,
+                new HttpPresignedMediaAuth(config.presignApiBaseUrl));
     }
 }

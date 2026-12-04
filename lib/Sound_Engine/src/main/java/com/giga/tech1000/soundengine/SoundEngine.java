@@ -9,7 +9,10 @@ public final class SoundEngine implements AutoCloseable {
         System.loadLibrary("sound_engine");
     }
 
-    private long nativeHandle;
+    private volatile long nativeHandle;
+    /** Java-side process depth; pairs with native processLeases. */
+    private final java.util.concurrent.atomic.AtomicInteger processDepth =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     public SoundEngine(int sampleRate, int maxBlockSize, int channelCount) {
         if (sampleRate <= 0 || maxBlockSize <= 0 || channelCount <= 0) {
@@ -25,16 +28,29 @@ public final class SoundEngine implements AutoCloseable {
         process(samples, samples.length);
     }
 
+    /**
+     * Real-time safe entry: no-op if released. Never throws after release so
+     * Media3 callbacks cannot crash the audio pipeline during engine swap.
+     */
     public void process(@NonNull float[] samples, int sampleCount) {
         if (sampleCount <= 0) return;
         if (sampleCount > samples.length) {
             throw new IllegalArgumentException("sampleCount exceeds sample array length");
         }
         long handle = nativeHandle;
-        if (handle == 0) {
-            throw new IllegalStateException("SoundEngine has been released");
+        if (handle == 0) return;
+        processDepth.incrementAndGet();
+        try {
+            handle = nativeHandle;
+            if (handle == 0) return;
+            nativeProcess(handle, samples, sampleCount);
+        } finally {
+            processDepth.decrementAndGet();
         }
-        nativeProcess(handle, samples, sampleCount);
+    }
+
+    public boolean isReleased() {
+        return nativeHandle == 0;
     }
 
     public void setEqualizerEnabled(boolean enabled) {
@@ -177,13 +193,29 @@ public final class SoundEngine implements AutoCloseable {
         return handle;
     }
 
+    /**
+     * Retire handle first so new process() calls no-op, wait briefly for
+     * in-flight audio callbacks, then destroy native memory.
+     * Must not be called from the audio thread.
+     */
     @Override
     public void close() {
-        long handle = nativeHandle;
-        nativeHandle = 0;
-        if (handle != 0) {
-            nativeDestroy(handle);
+        long handle;
+        synchronized (this) {
+            handle = nativeHandle;
+            nativeHandle = 0;
         }
+        if (handle == 0) return;
+        final long deadline = System.nanoTime() + 50_000_000L; // 50 ms
+        while (processDepth.get() > 0 && System.nanoTime() < deadline) {
+            Thread.yield();
+        }
+        if (processDepth.get() > 0) {
+            android.util.Log.w("SoundEngine",
+                    "close() while processDepth=" + processDepth.get()
+                            + " — destroying anyway after wait");
+        }
+        nativeDestroy(handle);
     }
 
     private static native long nativeCreate(int sampleRate, int maxBlockSize, int channelCount);

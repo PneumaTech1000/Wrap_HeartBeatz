@@ -4,7 +4,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 /**
- * Stable object-key layout shared by Supabase and R2.
+ * Stable object-key layout for R2 object paths.
  * {@code parties/{partyId}/tracks/{hashOrTrackId}.{ext}}
  */
 public final class PartyMediaKeys {

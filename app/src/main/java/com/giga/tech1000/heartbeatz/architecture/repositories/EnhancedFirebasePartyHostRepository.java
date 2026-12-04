@@ -93,7 +93,8 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
         this.appContext = context.getApplicationContext();
         this.networkMonitor = new PartyNetworkMonitor(appContext);
         this.discovery = new PartyDiscoveryController(
-                databaseReference,
+                FirebaseDatabase.getInstance().getReference(
+                        com.giga.tech1000.heartbeatz.architecture.party.PartyFirebasePaths.PARTY_DISCOVERY),
                 this::validateAndEnhanceParty,
                 msg -> partyErrorLiveData.postValue(msg));
         this.memberRoster = new PartyMemberRoster(
@@ -367,6 +368,21 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
                         partyRef.child("members").child(hostUid).setValue(hostSession);
                     }
 
+                    // Public discovery card (no pin / IP / port)
+                    java.util.Map<String, Object> card = new java.util.HashMap<>();
+                    card.put("partyId", partyId);
+                    card.put("partyName", host.getPartyName());
+                    card.put("ownerId", host.getOwnerId());
+                    card.put("timestamp", host.getTimestamp());
+                    card.put("passwordProtected", host.isPasswordProtected());
+                    FirebaseDatabase.getInstance()
+                            .getReference(com.giga.tech1000.heartbeatz.architecture.party.PartyFirebasePaths.PARTY_DISCOVERY)
+                            .child(partyId)
+                            .setValue(card)
+                            .addOnFailureListener(e -> PartyLog.w(
+                                    "EnhancedFirebasePartyHostRepository",
+                                    "party_discovery publish failed: " + e.getMessage()));
+
                     // Start listening to members for this party
                     startListeningToMembers(partyId);
                     // Set up listener for the specific party to monitor changes
@@ -408,6 +424,15 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
         stopListeningToMembers();
         // Clean up party listener
         cleanupPartyListener();
+
+        try {
+            FirebaseDatabase.getInstance()
+                    .getReference(com.giga.tech1000.heartbeatz.architecture.party.PartyFirebasePaths.PARTY_DISCOVERY)
+                    .child(closingPartyId)
+                    .removeValue();
+        } catch (Exception e) {
+            PartyLog.w("EnhancedFirebasePartyHostRepository", "party_discovery remove failed", e);
+        }
 
         DatabaseReference partyRef = databaseReference.child(closingPartyId);
         partyRef.removeValue()
@@ -477,11 +502,16 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
             return;
         }
 
-        // Validate PIN first
-        if (!host.validatePin(pin)) {
+        // Client-side PIN check only when discovery still carried a pin (legacy).
+        // Secure path: discovery has no pin; RTDB rules validate joinPin on members write.
+        if (host.getPin() != null && !host.getPin().isEmpty() && !host.validatePin(pin)) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Invalid PIN for party: " + host.getPartyName());
             guestAuthenticatedLiveData.postValue(false);
             partyErrorLiveData.postValue("Invalid PIN");
+            return;
+        }
+        if (host.isPasswordProtected() && (pin == null || pin.isEmpty())) {
+            partyErrorLiveData.postValue("PIN required");
             return;
         }
 
@@ -504,22 +534,25 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
             return;
         }
 
-        DatabaseReference authRef = partyRef.child("authenticatedUsers").child(currentUserId);
         if (guestAuthenticatedEventListener != null) {
-            authRef.removeEventListener(guestAuthenticatedEventListener);
+            DatabaseReference oldAuth = partyRef.child("authenticatedUsers").child(currentUserId);
+            oldAuth.removeEventListener(guestAuthenticatedEventListener);
             guestAuthenticatedEventListener = null;
         }
 
         PartyFirebaseSessionModel session = createGuestSession(host);
+        // Rules compare joinPin to parties/{id}/pin — required when passwordProtected
+        session.setJoinPin(pin != null ? pin : "");
 
-        // 1) Mark self authenticated under this party (rules: $uid == auth.uid)
-        authRef.setValue(true)
-                .addOnFailureListener(e -> PartyLog.w("EnhancedFirebasePartyHostRepository", "authenticatedUsers write: " + e.getMessage()));
-
-        // 2) Join members list
+        // 1) Members first (establishes membership for subsequent reads/writes)
         partyRef.child("members").child(currentUserId).setValue(session)
                 .addOnSuccessListener(aVoid -> {
                     PartyLog.d("EnhancedFirebasePartyHostRepository", "Joined party as member: " + host.getPartyName());
+                    // 2) authenticatedUsers after membership exists
+                    partyRef.child("authenticatedUsers").child(currentUserId).setValue(true)
+                            .addOnFailureListener(e -> PartyLog.w(
+                                    "EnhancedFirebasePartyHostRepository",
+                                    "authenticatedUsers write: " + e.getMessage()));
                     guestAuthenticatedLiveData.postValue(true);
                     connectedHostLiveData.postValue(host);
                     startListeningToMembers(currentPartyId);
@@ -529,7 +562,12 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
                 .addOnFailureListener(e -> {
                     PartyLog.e("EnhancedFirebasePartyHostRepository", "Failed to join party as member", e);
                     guestAuthenticatedLiveData.postValue(false);
-                    partyErrorLiveData.postValue("Failed to join party: " + e.getMessage());
+                    String msg = e.getMessage() != null ? e.getMessage() : "";
+                    if (msg.contains("Permission") || msg.contains("permission")) {
+                        partyErrorLiveData.postValue("Could not join — check PIN or party availability");
+                    } else {
+                        partyErrorLiveData.postValue("Failed to join party: " + msg);
+                    }
                 });
     }
 
