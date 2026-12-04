@@ -35,10 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Production equalizer UI — drives native {@link com.giga.tech1000.soundengine.SoundEngine}
- * through {@link AudioEngine} / {@link EqualizerViewModel}.
- */
+
 public final class EqualizerViewPanel {
 
     private static final int BAND_COUNT = 10;
@@ -54,7 +51,7 @@ public final class EqualizerViewPanel {
 
     private final Context context;
     private final View rootView;
-    private final EqualizerViewModel vm;
+    private EqualizerViewModel vm;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     // Toolbar
@@ -167,7 +164,7 @@ public final class EqualizerViewPanel {
     };
 
     @Nullable
-    private androidx.lifecycle.LifecycleOwner lifecycleOwner;
+    private final LifecycleOwner lifecycleOwner;
 
     public EqualizerViewPanel(
             @NonNull FragmentHome fragment,

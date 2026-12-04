@@ -136,7 +136,6 @@ public final class PartyLiveBridge {
     }
 
     @NonNull
-    @NonNull
     public androidx.lifecycle.LiveData<PartyFailure> observeFailures() {
         return PartyFailureReporter.get().latestFailure();
     }

@@ -12,6 +12,11 @@ import androidx.annotation.Nullable;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 
+import com.giga.tech1000.heartbeatz.architecture.party.firebase.PartyDiscoveryController;
+import com.giga.tech1000.heartbeatz.architecture.party.firebase.PartyFirebaseSessionModel;
+import com.giga.tech1000.heartbeatz.architecture.party.firebase.PartyLocalNetworkInfo;
+import com.giga.tech1000.heartbeatz.architecture.party.firebase.PartyMemberRoster;
+import com.giga.tech1000.heartbeatz.architecture.party.firebase.PartyNetworkMonitor;
 import com.giga.tech1000.heartbeatz.utils.PartyIdUtil;
 import com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp;
 
@@ -709,10 +714,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
         }
     }
 
-    /**
-     * Update the guest list and count in LiveData
-     * @param guestList The updated list of guest user IDs
-     */
+
     @NonNull
     private String fetchUserDisplayNameSync(@NonNull String uid) {
         return PartyMemberRoster.fetchUserDisplayNameSync(uid);

@@ -5,6 +5,11 @@ import android.content.Context;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.giga.tech1000.heartbeatz.architecture.freeshelf.FreeShelfRepository;
+import com.giga.tech1000.heartbeatz.architecture.library.LibraryScanCoordinator;
+import com.giga.tech1000.heartbeatz.architecture.party.live.LiveLockManager;
+import com.giga.tech1000.heartbeatz.architecture.party.venue.VenueCoordinator;
+import com.giga.tech1000.heartbeatz.architecture.party.venue.VenueMediaUrlResolver;
 import com.giga.tech1000.heartbeatz.architecture.repositories.PlaybackStateRepository;
 import com.giga.tech1000.heartbeatz.architecture.media.PartyMediaConfig;
 import com.giga.tech1000.heartbeatz.architecture.media.PartyMediaStore;
