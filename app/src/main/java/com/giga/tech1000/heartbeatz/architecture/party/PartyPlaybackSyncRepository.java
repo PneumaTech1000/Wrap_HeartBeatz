@@ -12,6 +12,7 @@ import com.google.firebase.database.FirebaseDatabase;
 import com.google.firebase.database.ServerValue;
 import com.google.firebase.database.ValueEventListener;
 
+import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -52,7 +53,8 @@ public class PartyPlaybackSyncRepository {
     public void observeParty(@NonNull String partyId) {
         stopObserving(true);
         activePartyId = partyId;
-        syncLive.postValue(null);
+        // Synchronous clear on main so getValue() cannot return the previous party.
+        DomainThreads.runOnMain(() -> syncLive.setValue(null));
 
         final String boundPartyId = partyId;
         syncRef = db.getReference(PartyFirebasePaths.PARTIES)
@@ -105,7 +107,7 @@ public class PartyPlaybackSyncRepository {
         syncRef = null;
         activePartyId = null;
         if (clearCache) {
-            syncLive.postValue(null);
+            DomainThreads.runOnMain(() -> syncLive.setValue(null));
         }
     }
 

@@ -6,6 +6,8 @@ import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+
+import java.util.concurrent.atomic.AtomicInteger;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.Observer;
@@ -220,6 +222,9 @@ public final class PartyLiveBridge {
      * Call when guest JOINED. Idempotent for the same partyId so auth LiveData
      * re-emits do not tear down an already-running session.
      */
+    private final AtomicInteger guestSessionGeneration = new AtomicInteger(0);
+    private volatile int activeGuestSession = 0;
+
     public void startGuest(@NonNull String partyId) {
         if (!hosting
                 && partyId.equals(activePartyId)
@@ -236,6 +241,7 @@ public final class PartyLiveBridge {
         stopAll();
         this.activePartyId = partyId;
         this.hosting = false;
+        this.activeGuestSession = guestSessionGeneration.incrementAndGet();
         guestLockedUi.postValue(true);
         PartyServerClock.get().start();
 
@@ -719,7 +725,16 @@ public final class PartyLiveBridge {
             final String lanUrl = lan;
             if (venueOn && lanUrl != null && !lanUrl.isEmpty()) {
                 final String cloud = packet.mediaUrl;
+                final int sessionAtStart = activeGuestSession;
+                final String partyAtStart = activePartyId;
                 venueResolver.resolveAsync(cloud, lanUrl, true, preferred -> DomainThreads.runOnMain(() -> {
+                    if (sessionAtStart != activeGuestSession
+                            || partyAtStart == null
+                            || !partyAtStart.equals(activePartyId)) {
+                        PartyLog.d("PartyLiveBridge", "drop stale venue resolve session="
+                                + sessionAtStart + " active=" + activeGuestSession);
+                        return;
+                    }
                     if (preferred != null && !preferred.isEmpty()) {
                         packet.mediaUrl = preferred;
                     }

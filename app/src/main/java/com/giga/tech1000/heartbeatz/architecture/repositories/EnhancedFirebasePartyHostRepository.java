@@ -341,9 +341,26 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
         host.setTimestamp(System.currentTimeMillis());
         host.setPasswordProtected(!pin.isEmpty());
 
-        // Save to Firebase with completion listener
+        // Party document without PIN; PIN lives under /party_secrets (owner-only read).
+        java.util.Map<String, Object> partyMap = new java.util.HashMap<>();
+        partyMap.put("partyId", host.getPartyId());
+        partyMap.put("partyName", host.getPartyName());
+        partyMap.put("ownerId", host.getOwnerId());
+        partyMap.put("ipAddress", host.getIpAddress());
+        partyMap.put("port", host.getPort());
+        partyMap.put("timestamp", host.getTimestamp());
+        partyMap.put("passwordProtected", host.isPasswordProtected());
+
+        java.util.Map<String, Object> multi = new java.util.HashMap<>();
+        multi.put("/parties/" + partyId, partyMap);
+        if (pin != null && !pin.isEmpty()) {
+            java.util.Map<String, Object> secret = new java.util.HashMap<>();
+            secret.put("pin", pin);
+            multi.put("/party_secrets/" + partyId, secret);
+        }
+
         DatabaseReference partyRef = databaseReference.child(partyId);
-        partyRef.setValue(host)
+        FirebaseDatabase.getInstance().getReference().updateChildren(multi)
                 .addOnSuccessListener(aVoid -> {
                     PartyLog.d("EnhancedFirebasePartyHostRepository", "Party created successfully: " + partyId);
                     hostedPartyLiveData.postValue(host);
@@ -427,6 +444,11 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
                     .removeValue();
         } catch (Exception e) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "party_discovery remove failed", e);
+        }
+        try {
+            FirebaseDatabase.getInstance().getReference("party_secrets").child(closingPartyId).removeValue();
+        } catch (Exception e) {
+            PartyLog.w("EnhancedFirebasePartyHostRepository", "party_secrets remove failed", e);
         }
 
         DatabaseReference partyRef = databaseReference.child(closingPartyId);

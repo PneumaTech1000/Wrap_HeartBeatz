@@ -1,111 +1,65 @@
 package com.giga.tech1000.soundengine;
 
-import android.util.Log;
-
 import androidx.annotation.Nullable;
 
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
- * Process-wide owner for the native DSPark engine.
+ * Publishes the live {@link SoundEngine} for the audio path without blocking it.
  * <p>
- * Media3 {@code DspAudioProcessor} is sample-rate authority via {@link #configure}.
- * UI uses {@link #getCurrent()} and never forces a rate that would wipe the live engine
- * without re-applying state — see {@link #setOnEngineRecreated}.
- * <p>
- * <b>Lifetime:</b> {@link #configure} unpublishes the old engine before {@link SoundEngine#close()},
- * so audio callbacks cannot obtain a pointer that is being destroyed.
+ * {@link #getCurrent()} is wait-free (atomic read) and never creates an engine.
+ * Format changes run on the control plane via {@link #configure}; the previous
+ * engine is unpublished before {@link SoundEngine#close()}.
  */
 public final class SoundEngineHolder {
 
-    private static final String TAG = "SoundEngineHolder";
-
-    private static SoundEngine instance;
-    private static int sampleRate;
-    private static int maxBlockSize;
-    private static int channelCount;
-    @Nullable private static volatile Runnable onEngineRecreated;
-    private static int generation;
+    private static final AtomicReference<SoundEngine> CURRENT = new AtomicReference<>(null);
+    private static final AtomicInteger GENERATION = new AtomicInteger(0);
+    private static final Object CONFIG_LOCK = new Object();
 
     private SoundEngineHolder() {}
 
-    public static synchronized void setOnEngineRecreated(@Nullable Runnable callback) {
-        onEngineRecreated = callback;
-    }
-
-    /** Monotonic id bumped on each successful configure that creates a new engine. */
-    public static synchronized int getGeneration() {
-        return generation;
-    }
-
+    /**
+     * Non-blocking read for the audio callback. May return null if not configured yet.
+     */
     @Nullable
-    public static synchronized SoundEngine getCurrent() {
-        if (instance == null) {
-            return configure(48000, 4096, 2);
-        }
-        return instance;
+    public static SoundEngine getCurrent() {
+        return CURRENT.get();
     }
 
-    public static synchronized SoundEngine getInstance(int sampleRate, int maxBlockSize, int channelCount) {
-        return configure(sampleRate, maxBlockSize, channelCount);
+    public static int generation() {
+        return GENERATION.get();
     }
 
-    public static synchronized SoundEngine configure(int sampleRate, int maxBlockSize, int channelCount) {
-        if (sampleRate <= 0 || maxBlockSize <= 0 || channelCount <= 0) {
-            throw new IllegalArgumentException("Audio format values must be positive");
-        }
-        if (instance != null
-                && SoundEngineHolder.sampleRate == sampleRate
-                && SoundEngineHolder.maxBlockSize == maxBlockSize
-                && SoundEngineHolder.channelCount == channelCount) {
-            return instance;
-        }
-        boolean wasLive = instance != null;
-        SoundEngine previous = instance;
-        // Unpublish first — concurrent getCurrent/process must not use retiring engine
-        instance = null;
-        if (previous != null) {
-            try {
-                previous.close();
-            } catch (Exception e) {
-                Log.w(TAG, "previous engine close failed", e);
+    /**
+     * Control-plane only. Never call from the audio callback.
+     */
+    public static SoundEngine configure(int sampleRate, int maxBlockSize, int channelCount) {
+        synchronized (CONFIG_LOCK) {
+            SoundEngine existing = CURRENT.get();
+            if (existing != null
+                    && existing.getSampleRate() == sampleRate
+                    && existing.getChannelCount() == channelCount
+                    && existing.getMaxBlockSize() >= maxBlockSize) {
+                return existing;
             }
-        }
-        instance = new SoundEngine(sampleRate, maxBlockSize, channelCount);
-        SoundEngineHolder.sampleRate = sampleRate;
-        SoundEngineHolder.maxBlockSize = maxBlockSize;
-        SoundEngineHolder.channelCount = channelCount;
-        generation++;
-        if (wasLive) {
-            Runnable cb = onEngineRecreated;
-            if (cb != null) {
-                try {
-                    cb.run();
-                } catch (Exception e) {
-                    Log.w(TAG, "onEngineRecreated failed", e);
-                }
-            }
-        }
-        return instance;
-    }
 
-    public static synchronized int getSampleRate() {
-        return sampleRate;
-    }
-
-    public static synchronized boolean isReady() {
-        return instance != null && !instance.isReleased();
-    }
-
-    public static synchronized void release() {
-        SoundEngine previous = instance;
-        instance = null;
-        sampleRate = 0;
-        maxBlockSize = 0;
-        channelCount = 0;
-        if (previous != null) {
-            try {
+            SoundEngine created = new SoundEngine(sampleRate, maxBlockSize, channelCount);
+            SoundEngine previous = CURRENT.getAndSet(created);
+            GENERATION.incrementAndGet();
+            if (previous != null && previous != created) {
                 previous.close();
-            } catch (Exception e) {
-                Log.w(TAG, "release close failed", e);
+            }
+            return created;
+        }
+    }
+
+    public static void release() {
+        synchronized (CONFIG_LOCK) {
+            SoundEngine previous = CURRENT.getAndSet(null);
+            if (previous != null) {
+                previous.close();
             }
         }
     }
