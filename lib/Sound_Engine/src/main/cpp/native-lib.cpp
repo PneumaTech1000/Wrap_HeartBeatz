@@ -110,8 +110,7 @@ struct Engine {
         noiseGate.prepare(spec);
         deEsser.prepare(spec);
         stereoWidth.prepare(spec);
-        spectrum.prepare(spec);
-        spectrum.setFftSize(kSpectrumFftSize);
+        spectrum.prepare(spec.sampleRate, kSpectrumFftSize);
 
         for (int i = 0; i < kEqBands; ++i) {
             mailbox.slots[0].eqFreq[i] = defaultFrequencies[i];
@@ -119,7 +118,8 @@ struct Engine {
             mailbox.slots[0].eqQ[i] = 1.f;
             mailbox.slots[0].eqOn[i] = false;
             mailbox.slots[1] = mailbox.slots[0];
-            equalizer.setBand(i, defaultFrequencies[i], 0.f, 1.f, false);
+            equalizer.setBand(i, defaultFrequencies[i], 0.f, 1.f);
+            equalizer.setBandEnabled(i, false);
         }
 
         exciter.setDrive(0.0f);
@@ -156,7 +156,8 @@ struct Engine {
         stereoWidthEnabled = s.stereoWidthEnabled;
 
         for (int band = 0; band < kEqBands; ++band) {
-            equalizer.setBand(band, s.eqFreq[band], s.eqGain[band], s.eqQ[band], s.eqOn[band]);
+            equalizer.setBand(band, s.eqFreq[band], s.eqGain[band], s.eqQ[band]);
+            equalizer.setBandEnabled(band, s.eqOn[band]);
         }
         exciter.setDrive(s.exciterAmount);
         exciter.setMix(s.exciterAmount);
@@ -174,6 +175,8 @@ struct Engine {
         noiseGate.setRange(s.ngRange);
         deEsser.setThreshold(s.deEsserThreshold);
         deEsser.setFrequency(s.deEsserFreq);
+        deEsser.setAttack(s.deEsserAttack);
+        deEsser.setRelease(s.deEsserRelease);
         stereoWidth.setWidth(s.stereoWidth);
     }
 
@@ -195,13 +198,13 @@ struct Engine {
                 }
             }
 
-            dspark::AudioBlock<float> block{
+            dspark::AudioBufferView<float> block(
                     channelPointers.data(),
-                    frames,
                     channels,
-                    spec.sampleRate};
+                    frames);
 
-            spectrum.processBlock(block);
+            // Spectrum analysis on channel 0 (non-destructive visualizer feed).
+            spectrum.pushSamples(channelPointers[0], frames);
 
             if (equalizerEnabled) equalizer.processBlock(block);
             if (exciterEnabled) exciter.processBlock(block);
@@ -225,7 +228,7 @@ struct Engine {
     dspark::AudioSpec spec;
     std::vector<float> scratch;
     std::vector<float*> channelPointers;
-    dspark::equalizer<float, 16> equalizer;
+    dspark::Equalizer<float, 16> equalizer;
     dspark::Saturation<float> exciter;
     dspark::Compressor<float> compressor;
     dspark::Limiter<float> limiter;
