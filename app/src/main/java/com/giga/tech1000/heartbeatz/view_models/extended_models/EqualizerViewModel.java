@@ -4,6 +4,7 @@ import com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -295,7 +296,6 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
         super.onCleared();
         try {
             persistCurrentOutputProfile();
-            saveStateToSharedPreferences();
             outputRouteMonitor.stop();
         } catch (Exception ignored) { }
     }
@@ -325,6 +325,11 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
 
     private void ensureEngine() {
         requireEngine();
+    }
+
+    @Nullable
+    public AudioEngine getAudioEngineOrNull() {
+        return audioEngine;
     }
 
     // ============ PARAMETRIC EQ STATE ============
@@ -769,31 +774,31 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
         }
 
         // Copy basic effects states
-        current.setBassEnabled(Boolean.TRUE.equals(bassEnabled.getValue()));
-        current.setVirtualizerEnabled(Boolean.TRUE.equals(virtualizerEnabled.getValue()));
-        current.setLoudnessEnabled(Boolean.TRUE.equals(loudnessEnabled.getValue()));
+        current.setBassEnabled(bassEnabled.getValue());
+        current.setVirtualizerEnabled(virtualizerEnabled.getValue());
+        current.setLoudnessEnabled(loudnessEnabled.getValue());
         current.setTempo(currentTempo.getValue());
         current.setPitch(currentPitch.getValue());
 
         // Copy advanced effects states
-        current.setReverbEnabled(Boolean.TRUE.equals(reverbEnabled.getValue()));
+        current.setReverbEnabled(reverbEnabled.getValue());
         current.setReverbRoomLevel(reverbRoomLevel.getValue());
         current.setReverbDecayTime(reverbDecayTime.getValue());
-        current.setStereoWideningEnabled(Boolean.TRUE.equals(stereoWideningEnabled.getValue()));
+        current.setStereoWideningEnabled(stereoWideningEnabled.getValue());
         current.setStereoWideningWidth(stereoWideningWidth.getValue());
-        current.setExciterEnabled(Boolean.TRUE.equals(exciterEnabled.getValue()));
+        current.setExciterEnabled(exciterEnabled.getValue());
         current.setExciterAmount(exciterAmount.getValue());
         current.setExciterFrequency(exciterFrequency.getValue());
-        current.setCompressorEnabled(Boolean.TRUE.equals(compressorEnabled.getValue()));
+        current.setCompressorEnabled(compressorEnabled.getValue());
         current.setCompressorThreshold(compressorThreshold.getValue());
         current.setCompressorRatio(compressorRatio.getValue());
         current.setCompressorAttack(compressorAttack.getValue());
         current.setCompressorRelease(compressorRelease.getValue());
-        current.setLimiterEnabled(Boolean.TRUE.equals(limiterEnabled.getValue()));
+        current.setLimiterEnabled(limiterEnabled.getValue());
         current.setLimiterThreshold(limiterThreshold.getValue());
-        current.setNoiseGateEnabled(Boolean.TRUE.equals(noiseGateEnabled.getValue()));
+        current.setNoiseGateEnabled(noiseGateEnabled.getValue());
         current.setNoiseGateThreshold(noiseGateThreshold.getValue());
-        current.setDeEsserEnabled(Boolean.TRUE.equals(deEsserEnabled.getValue()));
+        current.setDeEsserEnabled(deEsserEnabled.getValue());
         current.setDeEsserThreshold(deEsserThreshold.getValue());
         current.setDeEsserFrequency(deEsserFrequency.getValue());
 
@@ -1277,6 +1282,14 @@ private static final String KEY_LAST_STATE_JSON = "last_state_json";
         if (playbackState != null) {
             try { playbackState.setPlaybackPitch(pitch); } catch (Exception ignored) { }
         }
+    }
+
+    @Override
+    protected void onCleared() {
+        super.onCleared();
+        // Save state before clearing
+        saveStateToSharedPreferences();
+        // Do not release shared PlaybackStateRepository — owned by UIThread for app lifetime
     }
 
 }

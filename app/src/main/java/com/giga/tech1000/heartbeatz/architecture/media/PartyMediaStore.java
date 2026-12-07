@@ -14,17 +14,6 @@ import java.util.concurrent.Executor;
  */
 public interface PartyMediaStore {
 
-    /**
-     * Upload local audio for a party track.`
-     *
-     * @param partyId   Firebase party id
-     * @param trackId   app track / media store id
-     * @param file      local file (or use {@link #upload(String, String, InputStream, String, long, ProgressListener)})
-     * @param mimeType  e.g. audio/mpeg
-     * @param contentHash optional dedupe hash (SHA-256 hex); may be used in object key
-     * @param progress  optional 0..1 callbacks on calling executor
-     */
-
     @NonNull
     PartyMediaObject upload(
             @NonNull String partyId,

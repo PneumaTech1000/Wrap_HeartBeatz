@@ -331,6 +331,7 @@ public class FragmentSettings extends Fragment {
     }
 
     /** @deprecated use {@link #open(androidx.fragment.app.FragmentActivity)} */
+    @Deprecated
     private static void openLegacy(@NonNull androidx.fragment.app.FragmentActivity activity) {
         androidx.fragment.app.FragmentManager fm = activity.getSupportFragmentManager();
         if (fm.findFragmentByTag(TAG) != null) {

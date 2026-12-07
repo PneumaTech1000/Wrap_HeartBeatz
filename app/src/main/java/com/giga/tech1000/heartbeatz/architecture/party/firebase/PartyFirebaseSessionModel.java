@@ -13,6 +13,8 @@ public final class PartyFirebaseSessionModel {
     private String deviceModel;
     private String osVersion;
     private String displayName;
+    /** Used only for join-rule validation; written on member create. */
+    private String joinPin;
 
     public PartyFirebaseSessionModel() {}
 

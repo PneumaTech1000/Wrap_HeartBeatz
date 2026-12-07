@@ -68,6 +68,9 @@ public final class PartyLiveBridge {
     @Nullable private PlaybackStateRepository playback;
     @Nullable private String activePartyId;
     private boolean hosting;
+    /** Dedup play/pause LiveData emissions. */
+    private boolean lastPublishedPlaying;
+    private long lastPublishMonoMs;
 
     @Nullable private String lastUploadedTrackId;
     @Nullable private String lastMediaUrl;
@@ -300,6 +303,8 @@ public final class PartyLiveBridge {
         lastLocalFile = null;
         playerBridge.reset();
         hosting = false;
+        lastPublishedPlaying = false;
+        lastPublishMonoMs = 0L;
         activePartyId = null;
         lastUploadedTrackId = null;
         lastMediaUrl = null;
@@ -335,6 +340,8 @@ public final class PartyLiveBridge {
             if (now == lastPublishedPlaying && lastPublishMonoMs > 0) {
                 return; // ignore duplicate LiveData emissions
             }
+            lastPublishedPlaying = now;
+            lastPublishMonoMs = SystemClock.elapsedRealtime();
             publishPositionOnly(true);
             if (now) {
                 DomainThreads.removeCallbacks(heartbeat);

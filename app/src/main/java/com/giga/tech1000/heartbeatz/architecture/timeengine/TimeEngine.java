@@ -105,6 +105,7 @@ public final class TimeEngine {
     }
 
     /** @deprecated use {@link #applySchedule(TimeAnchor)} */
+    @Deprecated
     public void feed(@NonNull TimeAnchor anchor) {
         if (SetTimelineMath.isStaleScheduleId(anchor.scheduleId, highestScheduleId)) {
             PartyLog.d("TimeEngine", "ignore stale scheduleId=" + anchor.scheduleId

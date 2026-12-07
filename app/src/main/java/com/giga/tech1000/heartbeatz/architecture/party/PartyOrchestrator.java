@@ -12,10 +12,10 @@ import com.giga.tech1000.heartbeatz.architecture.DomainThreads;
 import com.giga.tech1000.heartbeatz.architecture.di.AppContainer;
 import com.giga.tech1000.heartbeatz.architecture.party.live.LiveLockState;
 import com.giga.tech1000.heartbeatz.architecture.repositories.EnhancedFirebasePartyHostRepository;
-import com.giga.tech1000.heartbeatz.architecture.repositories.PartyHostRepository;
 import com.giga.tech1000.heartbeatz.architecture.repositories.PlaybackStateRepository;
 import com.giga.tech1000.party_mode.core.PartyState;
 import com.giga.tech1000.party_mode.model.PartyHost;
+import com.giga.tech1000.party_mode.repository.PartyHostRepository;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;

@@ -11,6 +11,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@link #getCurrent()} is wait-free (atomic read) and never creates an engine.
  * Format changes run on the control plane via {@link #configure}; the previous
  * engine is unpublished before {@link SoundEngine#close()}.
+ * <p>
+ * When a new native engine is created, {@link #setOnEngineRecreated(Runnable)}
+ * runs so parameter owners (e.g. {@code AudioEngine}) can reapply DSP state.
  */
 public final class SoundEngineHolder {
 
@@ -21,13 +24,8 @@ public final class SoundEngineHolder {
     @Nullable
     private static volatile Runnable onEngineRecreated;
 
-
-
     private SoundEngineHolder() {}
 
-    /**
-     * Non-blocking read for the audio callback. May return null if not configured yet.
-     */
     @Nullable
     public static SoundEngine getCurrent() {
         return CURRENT.get();
@@ -41,9 +39,6 @@ public final class SoundEngineHolder {
         onEngineRecreated = listener;
     }
 
-    /**
-     * Control-plane only. Never call from the audio callback.
-     */
     public static SoundEngine configure(int sampleRate, int maxBlockSize, int channelCount) {
         synchronized (CONFIG_LOCK) {
             SoundEngine existing = CURRENT.get();
