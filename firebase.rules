@@ -24,8 +24,8 @@
           ".validate": "newData.isString() && newData.val() === auth.uid"
         },
         "pin": {
-          ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid",
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 16)"
+          ".read": false,
+          ".write": false
         },
         "timestamp": {
           ".validate": "newData.isNumber()"
@@ -46,7 +46,7 @@
           ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
           "$memberId": {
             ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || ($memberId === auth.uid && (data.exists() || root.child('parties').child($partyId).child('passwordProtected').val() !== true || newData.child('joinPin').val() === root.child('parties').child($partyId).child('pin').val())))",
+            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || ($memberId === auth.uid && (data.exists() || root.child('parties').child($partyId).child('passwordProtected').val() !== true || newData.child('joinPin').val() === root.child('party_secrets').child($partyId).child('pin').val())))",
             ".validate": "!newData.exists() || (newData.hasChild('userId') && newData.child('userId').val() === $memberId)"
           }
         },
@@ -89,18 +89,22 @@
             ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid"
           },
           "signal": {
-            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+            ".write": false,
             "$msgId": {
-              ".validate": "newData.hasChildren(['from','type']) && newData.child('from').val() === auth.uid"
+              ".write": "auth != null && (( !data.exists() && newData.exists() && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists()) && newData.child('from').val() === auth.uid) || (data.exists() && !newData.exists() && (data.child('from').val() === auth.uid || root.child('parties').child($partyId).child('ownerId').val() === auth.uid)) || (data.exists() && newData.exists() && data.child('from').val() === auth.uid && newData.child('from').val() === auth.uid))",
+              ".validate": "!newData.exists() || (newData.hasChildren(['from','type']) && newData.child('from').val() === auth.uid && newData.child('type').isString() && newData.child('type').val().length <= 64)"
             }
           }
         },
 
         "webrtc_signaling": {
           ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-          ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+          ".write": false,
+          ".indexOn": ["timestamp"],
           "$messageId": {
-            ".validate": "newData.hasChildren(['type', 'payload', 'senderId']) && newData.child('senderId').val() === auth.uid && newData.child('type').isString() && newData.child('payload').isString()",
+            ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+            ".write": "auth != null && (( !data.exists() && newData.exists() && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists()) && newData.child('senderId').val() === auth.uid) || (data.exists() && !newData.exists() && (data.child('senderId').val() === auth.uid || root.child('parties').child($partyId).child('ownerId').val() === auth.uid)) || (data.exists() && newData.exists() && data.child('senderId').val() === auth.uid && newData.child('senderId').val() === auth.uid))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['type', 'payload', 'senderId']) && newData.child('senderId').val() === auth.uid && newData.child('type').isString() && newData.child('type').val().length <= 64 && newData.child('payload').isString() && newData.child('payload').val().length <= 16384)",
             ".indexOn": ["timestamp"]
           }
         }

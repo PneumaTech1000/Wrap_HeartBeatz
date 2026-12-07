@@ -10,6 +10,9 @@ public final class SoundEngine implements AutoCloseable {
     }
 
     private volatile long nativeHandle;
+    private final int sampleRate;
+    private final int maxBlockSize;
+    private final int channelCount;
     /** Java-side process depth; pairs with native processLeases. */
     private final java.util.concurrent.atomic.AtomicInteger processDepth =
             new java.util.concurrent.atomic.AtomicInteger(0);
@@ -18,6 +21,9 @@ public final class SoundEngine implements AutoCloseable {
         if (sampleRate <= 0 || maxBlockSize <= 0 || channelCount <= 0) {
             throw new IllegalArgumentException("Audio format values must be positive");
         }
+        this.sampleRate = sampleRate;
+        this.maxBlockSize = maxBlockSize;
+        this.channelCount = channelCount;
         nativeHandle = nativeCreate(sampleRate, maxBlockSize, channelCount);
         if (nativeHandle == 0) {
             throw new IllegalStateException("Unable to create native DSPark engine");
@@ -198,24 +204,30 @@ public final class SoundEngine implements AutoCloseable {
      * in-flight audio callbacks, then destroy native memory.
      * Must not be called from the audio thread.
      */
+    public int getSampleRate() { return sampleRate; }
+    public int getMaxBlockSize() { return maxBlockSize; }
+    public int getChannelCount() { return channelCount; }
+
     @Override
     public void close() {
-        long handle;
+        long h;
         synchronized (this) {
-            handle = nativeHandle;
+            h = nativeHandle;
             nativeHandle = 0;
         }
-        if (handle == 0) return;
-        final long deadline = System.nanoTime() + 50_000_000L; // 50 ms
+        if (h == 0L) return;
+
+        // Wait for Java-side process depth; nativeDestroy refuses UAF if leases remain.
+        final long deadline = System.nanoTime() + 500_000_000L;
         while (processDepth.get() > 0 && System.nanoTime() < deadline) {
             Thread.yield();
         }
         if (processDepth.get() > 0) {
-            android.util.Log.w("SoundEngine",
-                    "close() while processDepth=" + processDepth.get()
-                            + " — destroying anyway after wait");
+            android.util.Log.e("SoundEngine",
+                    "close() processDepth still " + processDepth.get()
+                            + " — native may retain engine to avoid use-after-free");
         }
-        nativeDestroy(handle);
+        nativeDestroy(h);
     }
 
     private static native long nativeCreate(int sampleRate, int maxBlockSize, int channelCount);

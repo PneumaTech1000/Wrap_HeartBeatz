@@ -8,9 +8,9 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 FIREBASE_PROJECT_ID = "heartbeatz-sample"
-R2_BUCKET = "heartbeatz-party-tracks"
+R2_BUCKET = "heartbeatz-party-media-token"
 # S3 API endpoint: https://<ACCOUNT_ID>.r2.cloudflarestorage.com
-R2_ENDPOINT = "https://REPLACE_ACCOUNT_ID.r2.cloudflarestorage.com"
+R2_ENDPOINT = "https://dc924ccd9b8cfac94fa1846c08ac8368.r2.cloudflarestorage.com"
 # Optional CDN / custom domain for playable URLs (empty = presigned GET)
 R2_PUBLIC_BASE_URL = ""
 # Firebase RTDB host, e.g. heartbeatz-sample-default-rtdb.firebaseio.com

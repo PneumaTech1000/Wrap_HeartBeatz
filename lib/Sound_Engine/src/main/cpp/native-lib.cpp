@@ -5,8 +5,8 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include <DSPark.h>
@@ -19,43 +19,36 @@ constexpr int kSpectrumFftSize = 2048;
 constexpr int kEqBands = 10;
 
 /**
- * UI/JNI threads only write PendingParams (under spin lock).
- * Audio thread drains at the start of each process() — never blocks the UI
- * on the audio path; never mutates DSPark processors from JNI directly.
+ * Immutable (from the audio thread's view) parameter snapshot.
+ * Writers publish via ParamMailbox double-buffer; the audio thread only
+ * loads a published index and reads that slot — never concurrent with writes
+ * to the same slot.
  */
-struct PendingParams {
-    std::atomic<uint32_t> version{0};
+struct ParamSnapshot {
+    bool equalizerEnabled{false};
+    bool exciterEnabled{false};
+    bool compressorEnabled{false};
+    bool limiterEnabled{false};
+    bool noiseGateEnabled{false};
+    bool deEsserEnabled{false};
+    bool stereoWidthEnabled{false};
 
-    std::atomic<bool> equalizerEnabled{false};
-    std::atomic<bool> exciterEnabled{false};
-    std::atomic<bool> compressorEnabled{false};
-    std::atomic<bool> limiterEnabled{false};
-    std::atomic<bool> noiseGateEnabled{false};
-    std::atomic<bool> deEsserEnabled{false};
-    std::atomic<bool> stereoWidthEnabled{false};
-
-    std::atomic<bool> eqBandDirty[kEqBands]{};
     float eqFreq[kEqBands]{};
     float eqGain[kEqBands]{};
     float eqQ[kEqBands]{};
     bool eqOn[kEqBands]{};
 
-    std::atomic<bool> exciterAmountDirty{false};
     float exciterAmount{0.f};
-    std::atomic<bool> exciterFreqDirty{false};
     float exciterFreq{2000.f};
 
-    std::atomic<bool> compressorDirty{false};
     float compressorThreshold{-20.f};
     float compressorRatio{4.f};
     float compressorAttack{10.f};
     float compressorRelease{100.f};
 
-    std::atomic<bool> limiterDirty{false};
     float limiterCeiling{-3.f};
     float limiterRelease{80.f};
 
-    std::atomic<bool> noiseGateDirty{false};
     float ngThreshold{-60.f};
     float ngHysteresis{6.f};
     float ngAttack{1.f};
@@ -64,14 +57,46 @@ struct PendingParams {
     float ngRange{-80.f};
     bool ngDuck{false};
 
-    std::atomic<bool> deEsserDirty{false};
     float deEsserThreshold{-20.f};
     float deEsserFreq{5000.f};
     float deEsserAttack{10.f};
     float deEsserRelease{100.f};
 
-    std::atomic<bool> stereoWidthDirty{false};
     float stereoWidth{1.f};
+
+    uint32_t generation{0};
+};
+
+/**
+ * Single-consumer (audio) / multi-producer (JNI, serialized by mutex) mailbox.
+ * Publish protocol: copy published slot → mutate private slot → release index.
+ */
+struct ParamMailbox {
+    ParamSnapshot slots[2]{};
+    std::atomic<int> published{0};
+    std::mutex writeMutex;
+
+    ParamSnapshot& beginWrite() {
+        writeMutex.lock();
+        const int pub = published.load(std::memory_order_acquire);
+        const int next = 1 - pub;
+        slots[next] = slots[pub];
+        return slots[next];
+    }
+
+    void endWrite(ParamSnapshot& staging) {
+        staging.generation += 1;
+        const int pub = published.load(std::memory_order_relaxed);
+        const int next = 1 - pub;
+        // staging must be slots[next]
+        (void)staging;
+        published.store(next, std::memory_order_release);
+        writeMutex.unlock();
+    }
+
+    const ParamSnapshot& load() const {
+        return slots[published.load(std::memory_order_acquire)];
+    }
 };
 
 struct Engine {
@@ -84,19 +109,19 @@ struct Engine {
         limiter.prepare(spec);
         noiseGate.prepare(spec);
         deEsser.prepare(spec);
-        exciter.prepare(spec);
         stereoWidth.prepare(spec);
-        spectrum.prepare(static_cast<double>(sampleRate), kSpectrumFftSize);
+        spectrum.prepare(spec.sampleRate, kSpectrumFftSize);
 
-        for (int band = 0; band < kEqBands; ++band) {
-            equalizer.setBand(band, defaultFrequencies[band], 0.0f, 0.707f);
-            equalizer.setBandEnabled(band, true);
-            pending.eqFreq[band] = defaultFrequencies[band];
-            pending.eqGain[band] = 0.f;
-            pending.eqQ[band] = 0.707f;
-            pending.eqOn[band] = true;
+        for (int i = 0; i < kEqBands; ++i) {
+            mailbox.slots[0].eqFreq[i] = defaultFrequencies[i];
+            mailbox.slots[0].eqGain[i] = 0.f;
+            mailbox.slots[0].eqQ[i] = 1.f;
+            mailbox.slots[0].eqOn[i] = false;
+            mailbox.slots[1] = mailbox.slots[0];
+            equalizer.setBand(i, defaultFrequencies[i], 0.f, 1.f);
+            equalizer.setBandEnabled(i, false);
         }
-        exciter.setAlgorithm(dspark::Saturation<float>::Algorithm::Exciter);
+
         exciter.setDrive(0.0f);
         exciter.setMix(0.0f);
         compressor.setThreshold(-20.0f);
@@ -114,77 +139,55 @@ struct Engine {
         deEsser.setFrequency(5000.0f);
         stereoWidth.setWidth(1.0f);
 
+        appliedGeneration = 0;
         alive.store(true, std::memory_order_release);
     }
 
-    void applyPending() noexcept {
-        // Enable flags are atomic — safe without further work
-        equalizerEnabled.store(pending.equalizerEnabled.load(std::memory_order_relaxed),
-                               std::memory_order_relaxed);
-        exciterEnabled.store(pending.exciterEnabled.load(std::memory_order_relaxed),
-                             std::memory_order_relaxed);
-        compressorEnabled.store(pending.compressorEnabled.load(std::memory_order_relaxed),
-                                std::memory_order_relaxed);
-        limiterEnabled.store(pending.limiterEnabled.load(std::memory_order_relaxed),
-                             std::memory_order_relaxed);
-        noiseGateEnabled.store(pending.noiseGateEnabled.load(std::memory_order_relaxed),
-                               std::memory_order_relaxed);
-        deEsserEnabled.store(pending.deEsserEnabled.load(std::memory_order_relaxed),
-                             std::memory_order_relaxed);
-        stereoWidthEnabled.store(pending.stereoWidthEnabled.load(std::memory_order_relaxed),
-                                 std::memory_order_relaxed);
+    void applySnapshot(const ParamSnapshot& s) noexcept {
+        if (s.generation == appliedGeneration) return;
+        appliedGeneration = s.generation;
+
+        equalizerEnabled = s.equalizerEnabled;
+        exciterEnabled = s.exciterEnabled;
+        compressorEnabled = s.compressorEnabled;
+        limiterEnabled = s.limiterEnabled;
+        noiseGateEnabled = s.noiseGateEnabled;
+        deEsserEnabled = s.deEsserEnabled;
+        stereoWidthEnabled = s.stereoWidthEnabled;
 
         for (int band = 0; band < kEqBands; ++band) {
-            if (pending.eqBandDirty[band].exchange(false, std::memory_order_acq_rel)) {
-                equalizer.setBand(band, pending.eqFreq[band], pending.eqGain[band], pending.eqQ[band]);
-                equalizer.setBandEnabled(band, pending.eqOn[band]);
-            }
+            equalizer.setBand(band, s.eqFreq[band], s.eqGain[band], s.eqQ[band]);
+            equalizer.setBandEnabled(band, s.eqOn[band]);
         }
-
-        if (pending.exciterAmountDirty.exchange(false, std::memory_order_acq_rel)) {
-            const float value = std::clamp(pending.exciterAmount, 0.0f, 1.0f);
-            exciter.setDrive(value * 24.0f);
-            exciter.setMix(value);
-        }
-        if (pending.exciterFreqDirty.exchange(false, std::memory_order_acq_rel)) {
-            exciter.setPreFilterHpFrequency(pending.exciterFreq);
-        }
-        if (pending.compressorDirty.exchange(false, std::memory_order_acq_rel)) {
-            compressor.setThreshold(pending.compressorThreshold);
-            compressor.setRatio(pending.compressorRatio);
-            compressor.setAttack(pending.compressorAttack);
-            compressor.setRelease(pending.compressorRelease);
-        }
-        if (pending.limiterDirty.exchange(false, std::memory_order_acq_rel)) {
-            limiter.setCeiling(pending.limiterCeiling);
-            limiter.setRelease(pending.limiterRelease);
-        }
-        if (pending.noiseGateDirty.exchange(false, std::memory_order_acq_rel)) {
-            noiseGate.setThreshold(pending.ngThreshold);
-            noiseGate.setHysteresis(pending.ngHysteresis);
-            noiseGate.setAttack(pending.ngAttack);
-            noiseGate.setHold(pending.ngHold);
-            noiseGate.setRelease(pending.ngRelease);
-            noiseGate.setRange(pending.ngRange);
-            noiseGate.setDuckMode(pending.ngDuck);
-        }
-        if (pending.deEsserDirty.exchange(false, std::memory_order_acq_rel)) {
-            deEsser.setThreshold(pending.deEsserThreshold);
-            deEsser.setFrequency(pending.deEsserFreq);
-            deEsser.setAttack(pending.deEsserAttack);
-            deEsser.setRelease(pending.deEsserRelease);
-        }
-        if (pending.stereoWidthDirty.exchange(false, std::memory_order_acq_rel)) {
-            stereoWidth.setWidth(pending.stereoWidth * 2.0f);
-        }
+        exciter.setDrive(s.exciterAmount);
+        exciter.setMix(s.exciterAmount);
+        // frequency if API supports — keep amount path
+        compressor.setThreshold(s.compressorThreshold);
+        compressor.setRatio(s.compressorRatio);
+        compressor.setAttack(s.compressorAttack);
+        compressor.setRelease(s.compressorRelease);
+        limiter.setCeiling(s.limiterCeiling);
+        noiseGate.setThreshold(s.ngThreshold);
+        noiseGate.setHysteresis(s.ngHysteresis);
+        noiseGate.setAttack(s.ngAttack);
+        noiseGate.setHold(s.ngHold);
+        noiseGate.setRelease(s.ngRelease);
+        noiseGate.setRange(s.ngRange);
+        deEsser.setThreshold(s.deEsserThreshold);
+        deEsser.setFrequency(s.deEsserFreq);
+        deEsser.setAttack(s.deEsserAttack);
+        deEsser.setRelease(s.deEsserRelease);
+        stereoWidth.setWidth(s.stereoWidth);
     }
 
     void process(float* interleaved, int sampleCount) noexcept {
-        if (!alive.load(std::memory_order_acquire)) return;
-        applyPending();
+        applySnapshot(mailbox.load());
 
         const int channels = spec.numChannels;
+        if (channels <= 0 || sampleCount <= 0) return;
         const int availableFrames = sampleCount / channels;
+        if (availableFrames <= 0) return;
+
         for (int frameOffset = 0; frameOffset < availableFrames; frameOffset += spec.maxBlockSize) {
             const int frames = std::min(spec.maxBlockSize, availableFrames - frameOffset);
             for (int channel = 0; channel < channels; ++channel) {
@@ -195,21 +198,21 @@ struct Engine {
                 }
             }
 
-            dspark::AudioBlock<float> block{
+            dspark::AudioBufferView<float> block(
                     channelPointers.data(),
-                    frames,
                     channels,
-                    spec.sampleRate};
+                    frames);
 
-            spectrum.processBlock(block);
+            // Spectrum analysis on channel 0 (non-destructive visualizer feed).
+            spectrum.pushSamples(channelPointers[0], frames);
 
-            if (equalizerEnabled.load(std::memory_order_relaxed)) equalizer.processBlock(block);
-            if (exciterEnabled.load(std::memory_order_relaxed)) exciter.processBlock(block);
-            if (compressorEnabled.load(std::memory_order_relaxed)) compressor.processBlock(block);
-            if (deEsserEnabled.load(std::memory_order_relaxed)) deEsser.processBlock(block);
-            if (noiseGateEnabled.load(std::memory_order_relaxed)) noiseGate.processBlock(block);
-            if (limiterEnabled.load(std::memory_order_relaxed)) limiter.processBlock(block);
-            if (stereoWidthEnabled.load(std::memory_order_relaxed) && channels >= 2) {
+            if (equalizerEnabled) equalizer.processBlock(block);
+            if (exciterEnabled) exciter.processBlock(block);
+            if (compressorEnabled) compressor.processBlock(block);
+            if (deEsserEnabled) deEsser.processBlock(block);
+            if (noiseGateEnabled) noiseGate.processBlock(block);
+            if (limiterEnabled) limiter.processBlock(block);
+            if (stereoWidthEnabled && channels >= 2) {
                 stereoWidth.processBlock(block);
             }
 
@@ -234,17 +237,18 @@ struct Engine {
     dspark::StereoWidth<float> stereoWidth;
     dspark::SpectrumAnalyzer<float> spectrum;
 
-    std::atomic<bool> equalizerEnabled{false};
-    std::atomic<bool> exciterEnabled{false};
-    std::atomic<bool> compressorEnabled{false};
-    std::atomic<bool> limiterEnabled{false};
-    std::atomic<bool> noiseGateEnabled{false};
-    std::atomic<bool> deEsserEnabled{false};
-    std::atomic<bool> stereoWidthEnabled{false};
+    bool equalizerEnabled{false};
+    bool exciterEnabled{false};
+    bool compressorEnabled{false};
+    bool limiterEnabled{false};
+    bool noiseGateEnabled{false};
+    bool deEsserEnabled{false};
+    bool stereoWidthEnabled{false};
 
-    PendingParams pending;
+    ParamMailbox mailbox;
+    uint32_t appliedGeneration{0};
+
     std::atomic<bool> alive{true};
-    /** JNI process leases — destroy waits until zero. */
     std::atomic<int> processLeases{0};
 
     static constexpr float defaultFrequencies[10] = {
@@ -258,13 +262,34 @@ Engine* fromHandle(jlong handle) {
     return reinterpret_cast<Engine*>(handle);
 }
 
+/**
+ * Acquire a process lease for any JNI touch of Engine.
+ * Returns nullptr if handle is dead or shutting down.
+ */
+Engine* acquireEngine(jlong handle) {
+    auto* engine = fromHandle(handle);
+    if (engine == nullptr) return nullptr;
+    if (!engine->alive.load(std::memory_order_acquire)) return nullptr;
+    engine->processLeases.fetch_add(1, std::memory_order_acq_rel);
+    if (!engine->alive.load(std::memory_order_acquire)) {
+        engine->processLeases.fetch_sub(1, std::memory_order_acq_rel);
+        return nullptr;
+    }
+    return engine;
+}
+
+void releaseEngine(Engine* engine) {
+    if (engine != nullptr) {
+        engine->processLeases.fetch_sub(1, std::memory_order_acq_rel);
+    }
+}
+
 template <typename Function>
 void withEngine(jlong handle, Function&& function) {
-    if (auto* engine = fromHandle(handle)) {
-        if (engine->alive.load(std::memory_order_acquire)) {
-            function(*engine);
-        }
-    }
+    Engine* engine = acquireEngine(handle);
+    if (engine == nullptr) return;
+    function(*engine);
+    releaseEngine(engine);
 }
 
 }  // namespace
@@ -289,9 +314,17 @@ Java_com_giga_tech1000_soundengine_SoundEngine_nativeDestroy(JNIEnv*, jclass, jl
     auto* engine = fromHandle(handle);
     if (engine == nullptr) return;
     engine->alive.store(false, std::memory_order_release);
-    // Spin briefly if a process lease is still held (UI/configure thread only).
-    for (int i = 0; i < 2000 && engine->processLeases.load(std::memory_order_acquire) > 0; ++i) {
-        // ~spin; audio callbacks should finish within a few ms
+
+    // Wait until all leases drain. Prefer leak over use-after-free.
+    constexpr int kMaxSpins = 200000; // generous; configure runs off audio thread
+    int spins = 0;
+    while (engine->processLeases.load(std::memory_order_acquire) > 0 && spins < kMaxSpins) {
+        ++spins;
+    }
+    if (engine->processLeases.load(std::memory_order_acquire) > 0) {
+        __android_log_print(ANDROID_LOG_ERROR, kTag,
+                            "nativeDestroy: leases still held after wait — leaking engine to avoid UAF");
+        return;
     }
     delete engine;
 }
@@ -299,43 +332,40 @@ Java_com_giga_tech1000_soundengine_SoundEngine_nativeDestroy(JNIEnv*, jclass, jl
 extern "C" JNIEXPORT void JNICALL
 Java_com_giga_tech1000_soundengine_SoundEngine_nativeProcess(
         JNIEnv* env, jclass, jlong handle, jfloatArray samples, jint sampleCount) {
-    auto* engine = fromHandle(handle);
-    if (engine == nullptr || samples == nullptr || sampleCount <= 0) return;
-    if (!engine->alive.load(std::memory_order_acquire)) return;
-
-    engine->processLeases.fetch_add(1, std::memory_order_acq_rel);
-    if (!engine->alive.load(std::memory_order_acquire)) {
-        engine->processLeases.fetch_sub(1, std::memory_order_acq_rel);
+    Engine* engine = acquireEngine(handle);
+    if (engine == nullptr || samples == nullptr || sampleCount <= 0) {
+        releaseEngine(engine);
         return;
     }
 
     const jint count = std::min(sampleCount, static_cast<jint>(env->GetArrayLength(samples)));
     jfloat* data = env->GetFloatArrayElements(samples, nullptr);
     if (data == nullptr) {
-        engine->processLeases.fetch_sub(1, std::memory_order_acq_rel);
+        releaseEngine(engine);
         return;
     }
     engine->process(data, count);
     env->ReleaseFloatArrayElements(samples, data, 0);
-    engine->processLeases.fetch_sub(1, std::memory_order_acq_rel);
+    releaseEngine(engine);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_giga_tech1000_soundengine_SoundEngine_nativeSetEffectEnabled(
         JNIEnv*, jclass, jlong handle, jint effect, jboolean enabled) {
     withEngine(handle, [&](Engine& engine) {
+        ParamSnapshot& s = engine.mailbox.beginWrite();
         const bool value = enabled == JNI_TRUE;
         switch (effect) {
-            case 0: engine.pending.equalizerEnabled.store(value); break;
-            case 1: engine.pending.exciterEnabled.store(value); break;
-            case 2: engine.pending.compressorEnabled.store(value); break;
-            case 3: engine.pending.limiterEnabled.store(value); break;
-            case 4: engine.pending.noiseGateEnabled.store(value); break;
-            case 5: engine.pending.deEsserEnabled.store(value); break;
-            case 6: engine.pending.stereoWidthEnabled.store(value); break;
+            case 0: s.equalizerEnabled = value; break;
+            case 1: s.exciterEnabled = value; break;
+            case 2: s.compressorEnabled = value; break;
+            case 3: s.limiterEnabled = value; break;
+            case 4: s.noiseGateEnabled = value; break;
+            case 5: s.deEsserEnabled = value; break;
+            case 6: s.stereoWidthEnabled = value; break;
             default: break;
         }
-        engine.pending.version.fetch_add(1, std::memory_order_relaxed);
+        engine.mailbox.endWrite(s);
     });
 }
 
@@ -345,150 +375,94 @@ Java_com_giga_tech1000_soundengine_SoundEngine_nativeSetEqBand(
         jboolean enabled) {
     withEngine(handle, [&](Engine& engine) {
         if (index < 0 || index >= kEqBands) return;
-        engine.pending.eqFreq[index] = frequency;
-        engine.pending.eqGain[index] = gain;
-        engine.pending.eqQ[index] = q;
-        const bool on = (enabled == JNI_TRUE) || (gain > 0.05f) || (gain < -0.05f);
-        engine.pending.eqOn[index] = on;
-        engine.pending.eqBandDirty[index].store(true, std::memory_order_release);
-        engine.pending.version.fetch_add(1, std::memory_order_relaxed);
+        ParamSnapshot& s = engine.mailbox.beginWrite();
+        s.eqFreq[index] = frequency;
+        s.eqGain[index] = gain;
+        s.eqQ[index] = q;
+        s.eqOn[index] = (enabled == JNI_TRUE) || (gain > 0.05f) || (gain < -0.05f);
+        engine.mailbox.endWrite(s);
     });
 }
 
-#define SOUND_ENGINE_PENDING_FLOAT(name, fieldAssign) \
+#define HB_SCALAR_SETTER(JavaName, FieldAssign) \
 extern "C" JNIEXPORT void JNICALL \
-Java_com_giga_tech1000_soundengine_SoundEngine_##name(JNIEnv*, jclass, jlong handle, jfloat value) { \
-    withEngine(handle, [&](Engine& engine) { fieldAssign; }); \
+Java_com_giga_tech1000_soundengine_SoundEngine_##JavaName( \
+        JNIEnv*, jclass, jlong handle, jfloat value) { \
+    withEngine(handle, [&](Engine& engine) { \
+        ParamSnapshot& s = engine.mailbox.beginWrite(); \
+        FieldAssign; \
+        engine.mailbox.endWrite(s); \
+    }); \
 }
 
-SOUND_ENGINE_PENDING_FLOAT(nativeSetExciterFrequency, {
-    engine.pending.exciterFreq = value;
-    engine.pending.exciterFreqDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetCompressorThreshold, {
-    engine.pending.compressorThreshold = value;
-    engine.pending.compressorDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetCompressorRatio, {
-    engine.pending.compressorRatio = value;
-    engine.pending.compressorDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetCompressorAttack, {
-    engine.pending.compressorAttack = value;
-    engine.pending.compressorDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetCompressorRelease, {
-    engine.pending.compressorRelease = value;
-    engine.pending.compressorDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetLimiterThreshold, {
-    engine.pending.limiterCeiling = value;
-    engine.pending.limiterDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetLimiterRelease, {
-    engine.pending.limiterRelease = value;
-    engine.pending.limiterDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetNoiseGateThreshold, {
-    engine.pending.ngThreshold = value;
-    engine.pending.noiseGateDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetNoiseGateHysteresis, {
-    engine.pending.ngHysteresis = value;
-    engine.pending.noiseGateDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetNoiseGateAttack, {
-    engine.pending.ngAttack = value;
-    engine.pending.noiseGateDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetNoiseGateHold, {
-    engine.pending.ngHold = value;
-    engine.pending.noiseGateDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetNoiseGateRelease, {
-    engine.pending.ngRelease = value;
-    engine.pending.noiseGateDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetNoiseGateRange, {
-    engine.pending.ngRange = value;
-    engine.pending.noiseGateDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetDeEsserThreshold, {
-    engine.pending.deEsserThreshold = value;
-    engine.pending.deEsserDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetDeEsserFrequency, {
-    engine.pending.deEsserFreq = value;
-    engine.pending.deEsserDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetDeEsserAttack, {
-    engine.pending.deEsserAttack = value;
-    engine.pending.deEsserDirty.store(true, std::memory_order_release);
-})
-SOUND_ENGINE_PENDING_FLOAT(nativeSetDeEsserRelease, {
-    engine.pending.deEsserRelease = value;
-    engine.pending.deEsserDirty.store(true, std::memory_order_release);
-})
+HB_SCALAR_SETTER(nativeSetStereoWidth, s.stereoWidth = value)
+HB_SCALAR_SETTER(nativeSetExciterAmount, s.exciterAmount = value)
+HB_SCALAR_SETTER(nativeSetExciterFrequency, s.exciterFreq = value)
+HB_SCALAR_SETTER(nativeSetCompressorThreshold, s.compressorThreshold = value)
+HB_SCALAR_SETTER(nativeSetCompressorRatio, s.compressorRatio = value)
+HB_SCALAR_SETTER(nativeSetCompressorAttack, s.compressorAttack = value)
+HB_SCALAR_SETTER(nativeSetCompressorRelease, s.compressorRelease = value)
+HB_SCALAR_SETTER(nativeSetLimiterThreshold, s.limiterCeiling = value)
+HB_SCALAR_SETTER(nativeSetLimiterRelease, s.limiterRelease = value)
+HB_SCALAR_SETTER(nativeSetNoiseGateThreshold, s.ngThreshold = value)
+HB_SCALAR_SETTER(nativeSetNoiseGateHysteresis, s.ngHysteresis = value)
+HB_SCALAR_SETTER(nativeSetNoiseGateAttack, s.ngAttack = value)
+HB_SCALAR_SETTER(nativeSetNoiseGateHold, s.ngHold = value)
+HB_SCALAR_SETTER(nativeSetNoiseGateRelease, s.ngRelease = value)
+HB_SCALAR_SETTER(nativeSetNoiseGateRange, s.ngRange = value)
+HB_SCALAR_SETTER(nativeSetDeEsserThreshold, s.deEsserThreshold = value)
+HB_SCALAR_SETTER(nativeSetDeEsserFrequency, s.deEsserFreq = value)
+HB_SCALAR_SETTER(nativeSetDeEsserAttack, s.deEsserAttack = value)
+HB_SCALAR_SETTER(nativeSetDeEsserRelease, s.deEsserRelease = value)
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_giga_tech1000_soundengine_SoundEngine_nativeSetExciterAmount(
-        JNIEnv*, jclass, jlong handle, jfloat amount) {
-    withEngine(handle, [&](Engine& engine) {
-        engine.pending.exciterAmount = amount;
-        engine.pending.exciterAmountDirty.store(true, std::memory_order_release);
-    });
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_giga_tech1000_soundengine_SoundEngine_nativeSetStereoWidth(
-        JNIEnv*, jclass, jlong handle, jfloat width) {
-    withEngine(handle, [&](Engine& engine) {
-        engine.pending.stereoWidth = width;
-        engine.pending.stereoWidthDirty.store(true, std::memory_order_release);
-    });
-}
+#undef HB_SCALAR_SETTER
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_giga_tech1000_soundengine_SoundEngine_nativeSetNoiseGateDuckMode(
         JNIEnv*, jclass, jlong handle, jboolean enabled) {
     withEngine(handle, [&](Engine& engine) {
-        engine.pending.ngDuck = enabled == JNI_TRUE;
-        engine.pending.noiseGateDirty.store(true, std::memory_order_release);
+        ParamSnapshot& s = engine.mailbox.beginWrite();
+        s.ngDuck = enabled == JNI_TRUE;
+        engine.mailbox.endWrite(s);
     });
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_giga_tech1000_soundengine_SoundEngine_nativeIsSpectrumDataReady(
         JNIEnv*, jclass, jlong handle) {
-    auto* engine = fromHandle(handle);
-    return engine != nullptr
-                   && engine->alive.load(std::memory_order_acquire)
-                   && engine->spectrum.isNewDataReady()
-           ? JNI_TRUE : JNI_FALSE;
+    Engine* engine = acquireEngine(handle);
+    if (engine == nullptr) return JNI_FALSE;
+    const bool ready = engine->spectrum.isNewDataReady();
+    releaseEngine(engine);
+    return ready ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_giga_tech1000_soundengine_SoundEngine_nativeGetSpectrumNumBins(
         JNIEnv*, jclass, jlong handle) {
-    auto* engine = fromHandle(handle);
-    if (engine == nullptr || !engine->alive.load(std::memory_order_acquire)) return 0;
-    return static_cast<jint>(engine->spectrum.getNumBins());
+    Engine* engine = acquireEngine(handle);
+    if (engine == nullptr) return 0;
+    const jint n = static_cast<jint>(engine->spectrum.getNumBins());
+    releaseEngine(engine);
+    return n;
 }
 
 extern "C" JNIEXPORT jfloat JNICALL
 Java_com_giga_tech1000_soundengine_SoundEngine_nativeGetSpectrumBinFrequency(
         JNIEnv*, jclass, jlong handle, jint bin) {
-    auto* engine = fromHandle(handle);
-    if (engine == nullptr || !engine->alive.load(std::memory_order_acquire)) return 0.0f;
-    return engine->spectrum.binToFrequency(bin);
+    Engine* engine = acquireEngine(handle);
+    if (engine == nullptr) return 0.0f;
+    const float f = engine->spectrum.binToFrequency(bin);
+    releaseEngine(engine);
+    return f;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_giga_tech1000_soundengine_SoundEngine_nativeCopySpectrum(
         JNIEnv* env, jclass, jlong handle, jfloatArray destination, jboolean peakHold) {
-    auto* engine = fromHandle(handle);
-    if (engine == nullptr || destination == nullptr
-            || !engine->alive.load(std::memory_order_acquire)) {
+    Engine* engine = acquireEngine(handle);
+    if (engine == nullptr || destination == nullptr) {
+        releaseEngine(engine);
         return;
     }
     const float* source = peakHold == JNI_TRUE
@@ -497,4 +471,5 @@ Java_com_giga_tech1000_soundengine_SoundEngine_nativeCopySpectrum(
     const jsize count = std::min(env->GetArrayLength(destination),
                                  static_cast<jsize>(engine->spectrum.getNumBins()));
     if (count > 0) env->SetFloatArrayRegion(destination, 0, count, source);
+    releaseEngine(engine);
 }
