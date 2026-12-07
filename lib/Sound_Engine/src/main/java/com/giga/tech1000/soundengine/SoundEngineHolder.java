@@ -18,6 +18,11 @@ public final class SoundEngineHolder {
     private static final AtomicInteger GENERATION = new AtomicInteger(0);
     private static final Object CONFIG_LOCK = new Object();
 
+    @Nullable
+    private static volatile Runnable onEngineRecreated;
+
+
+
     private SoundEngineHolder() {}
 
     /**
@@ -30,6 +35,10 @@ public final class SoundEngineHolder {
 
     public static int generation() {
         return GENERATION.get();
+    }
+
+    public static void setOnEngineRecreated(@Nullable Runnable listener) {
+        onEngineRecreated = listener;
     }
 
     /**
@@ -50,6 +59,15 @@ public final class SoundEngineHolder {
             GENERATION.incrementAndGet();
             if (previous != null && previous != created) {
                 previous.close();
+            }
+
+            Runnable listener = onEngineRecreated;
+            if (listener != null) {
+                try {
+                    listener.run();
+                } catch (RuntimeException e) {
+                    android.util.Log.e("SoundEngineHolder", "onEngineRecreated failed", e);
+                }
             }
             return created;
         }
