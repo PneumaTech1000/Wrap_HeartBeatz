@@ -14,7 +14,6 @@ import java.util.concurrent.Executor;
  */
 public interface PartyMediaStore {
 
-<<<<<<< HEAD
     /**
      * Upload local audio for a party track.`
      *
@@ -25,8 +24,7 @@ public interface PartyMediaStore {
      * @param contentHash optional dedupe hash (SHA-256 hex); may be used in object key
      * @param progress  optional 0..1 callbacks on calling executor
      */
-=======
->>>>>>> 70c53b316ae39e1a4e7d071dadbadb1c6e397a16
+
     @NonNull
     PartyMediaObject upload(
             @NonNull String partyId,
