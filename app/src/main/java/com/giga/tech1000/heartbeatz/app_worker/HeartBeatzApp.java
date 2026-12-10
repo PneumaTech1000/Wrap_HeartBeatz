@@ -1,6 +1,9 @@
 package com.giga.tech1000.heartbeatz.app_worker;
 
 import android.app.Application;
+import android.app.UiModeManager;
+import android.content.Context;
+import android.os.Build;
 import android.content.Context;
 
 import androidx.annotation.NonNull;
@@ -71,13 +74,31 @@ public class HeartBeatzApp extends Application {
     }
 
     private void applyTheme(ThemeMode mode) {
+        int appCompatMode;
+        int uiModeManagerMode;
         switch (mode) {
-            case LIGHT ->
-                    AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO);
-            case DARK ->
-                    AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES);
-            case SYSTEM ->
-                    AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM);
+            case LIGHT -> {
+                appCompatMode = AppCompatDelegate.MODE_NIGHT_NO;
+                uiModeManagerMode = UiModeManager.MODE_NIGHT_NO;
+            }
+            case DARK -> {
+                appCompatMode = AppCompatDelegate.MODE_NIGHT_YES;
+                uiModeManagerMode = UiModeManager.MODE_NIGHT_YES;
+            }
+            default -> {
+                appCompatMode = AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
+                uiModeManagerMode = -1;
+            }
         }
+        if (uiModeManagerMode >= 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                UiModeManager um = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+                if (um != null) {
+                    um.setApplicationNightMode(uiModeManagerMode);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        AppCompatDelegate.setDefaultNightMode(appCompatMode);
     }
 }

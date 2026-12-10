@@ -1,6 +1,9 @@
 package com.giga.tech1000.heartbeatz.ui.fragments;
 
+import android.app.UiModeManager;
+import android.content.Context;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -281,20 +284,28 @@ public class FragmentSettings extends Fragment {
         group.addOnButtonCheckedListener((g, checkedId1, isChecked) -> {
             if (!isChecked) return;
             ThemeMode mode;
+            int appCompatMode;
+            int uiModeManagerMode;
             if (checkedId1 == R.id.btn_theme_light) {
                 mode = ThemeMode.LIGHT;
-                AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO);
+                appCompatMode = AppCompatDelegate.MODE_NIGHT_NO;
+                uiModeManagerMode = UiModeManager.MODE_NIGHT_NO;
             } else if (checkedId1 == R.id.btn_theme_dark) {
                 mode = ThemeMode.DARK;
-                AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES);
+                appCompatMode = AppCompatDelegate.MODE_NIGHT_YES;
+                uiModeManagerMode = UiModeManager.MODE_NIGHT_YES;
             } else {
                 mode = ThemeMode.SYSTEM;
-                AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM);
+                appCompatMode = AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
+                uiModeManagerMode = -1; // follow system via AppCompat only
             }
+            // Persist first so Application re-applies after process restart
             try {
                 HeartBeatzApp.get(requireContext()).settings().update(s -> s.themeMode = mode);
             } catch (Exception ignored) {
             }
+            applyNightMode(appCompatMode, uiModeManagerMode);
+            android.util.Log.i("UIChrome", "theme selected mode=" + mode);
         });
     }
 
@@ -312,6 +323,30 @@ public class FragmentSettings extends Fragment {
     private void persistHint(String key, boolean value) {
         // Reserved for SettingsRepository expansion; keep UX responsive
         android.util.Log.d(TAG, "setting " + key + "=" + value);
+    }
+
+
+    /**
+     * Professional DayNight switch (Android docs):
+     * API 31+ also notify {@link UiModeManager}; always set AppCompat default.
+     * Activity recreates because {@code uiMode} is not in configChanges.
+     * Do not call {@code recreate()} manually — AppCompat issues the configuration change.
+     */
+    private void applyNightMode(int appCompatMode, int uiModeManagerMode) {
+        // API 31+: also tell the system (splash + other processes). Skip for SYSTEM (-1).
+        if (uiModeManagerMode >= 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                UiModeManager um = (UiModeManager) requireContext()
+                        .getSystemService(Context.UI_MODE_SERVICE);
+                if (um != null) {
+                    um.setApplicationNightMode(uiModeManagerMode);
+                }
+            } catch (Exception e) {
+                android.util.Log.w("UIChrome", "UiModeManager setApplicationNightMode failed", e);
+            }
+        }
+        // AppCompat recreates activities when uiMode is not listed in configChanges
+        AppCompatDelegate.setDefaultNightMode(appCompatMode);
     }
 
     private void close() {
