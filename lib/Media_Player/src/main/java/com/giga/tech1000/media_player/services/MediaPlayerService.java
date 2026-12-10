@@ -306,7 +306,24 @@ public class MediaPlayerService extends MediaLibraryService implements IPlayback
 
     @Override
     public void onQueueChanged(List<Integer> queue, int currentIndex) {
-        // Handle queue updates if needed for UI
+        // Push queue to MediaController listeners (CorePlayer → PlaybackStateManager / UIThread)
+        if (mediaLibrarySession == null) {
+            android.util.Log.w("MediaPlayerService", "onQueueChanged: session null size="
+                    + (queue != null ? queue.size() : -1));
+            return;
+        }
+        Bundle extras = new Bundle();
+        if (queue != null) {
+            extras.putIntegerArrayList(SessionEvents.EXTRA_QUEUE, new java.util.ArrayList<>(queue));
+        } else {
+            extras.putIntegerArrayList(SessionEvents.EXTRA_QUEUE, new java.util.ArrayList<>());
+        }
+        extras.putInt(SessionEvents.EXTRA_QUEUE_INDEX, currentIndex);
+        mediaLibrarySession.broadcastCustomCommand(
+                new SessionCommand(SessionEvents.EXTRA_QUEUE_UPDATE, Bundle.EMPTY),
+                extras);
+        android.util.Log.i("MediaPlayerService", "broadcast queue size="
+                + (queue != null ? queue.size() : 0) + " idx=" + currentIndex);
     }
 
     @Override

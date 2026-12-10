@@ -73,6 +73,8 @@ public class PlaybackStateManager implements PlaybackStateRepository {
         
         @Override
         public void onQueueChanged(List<Integer> queueList, int index) {
+            int size = queueList != null ? queueList.size() : 0;
+            Log.i(TAG, "onQueueChanged size=" + size + " idx=" + index);
             queue.postValue(new ArrayList<>(queueList != null ? queueList : new ArrayList<>()));
             currentQueueIndex.postValue(index);
         }

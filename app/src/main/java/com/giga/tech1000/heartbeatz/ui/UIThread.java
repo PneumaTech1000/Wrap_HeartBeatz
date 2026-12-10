@@ -205,6 +205,8 @@ public class UIThread implements IPlaybackCallback {
 
     @Override
     public void onQueueChanged(List<Integer> queue, int currentIndex) {
+        android.util.Log.i("BottomSheetQueue", "UIThread.onQueueChanged size="
+                + (queue != null ? queue.size() : -1) + " idx=" + currentIndex);
         RootMediaPlayerPanel panel = getMediaPlayerPanel();
         if (panel != null) panel.onQueueIndexReady(queue, currentIndex);
     }
