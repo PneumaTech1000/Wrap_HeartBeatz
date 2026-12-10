@@ -5,6 +5,7 @@ import com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp;
 import static android.app.Activity.RESULT_OK;
 
 import android.app.Activity;
+import android.util.Log;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.os.Bundle;
@@ -711,6 +712,9 @@ public class FragmentHome extends Fragment implements DisplayMarginCallback, OnB
             }
             View toolbarWrapper = v.findViewById(R.id.tool_bar_wrapper);
             if (toolbarWrapper != null) {
+                int beforePad = toolbarWrapper.getPaddingTop();
+                int beforeH = toolbarWrapper.getLayoutParams() != null
+                        ? toolbarWrapper.getLayoutParams().height : -1;
                 toolbarWrapper.setPadding(
                         toolbarWrapper.getPaddingLeft(),
                         statusTop,
@@ -720,6 +724,11 @@ public class FragmentHome extends Fragment implements DisplayMarginCallback, OnB
                 params.height = getResources().getDimensionPixelSize(
                         com.google.android.material.R.dimen.m3_appbar_size_compact) + statusTop;
                 toolbarWrapper.setLayoutParams(params);
+                Log.i("UIChrome", "home toolbar statusTop=" + statusTop
+                        + " pad " + beforePad + "→" + statusTop
+                        + " h " + beforeH + "→" + params.height);
+            } else {
+                Log.w("UIChrome", "tool_bar_wrapper missing statusTop=" + statusTop);
             }
 
             View eqClose = v.findViewById(R.id.equalizer_view_close);

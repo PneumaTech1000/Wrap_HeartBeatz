@@ -3,6 +3,7 @@ package com.giga.tech1000.heartbeatz.views;
 import com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp;
 
 import android.net.nsd.NsdServiceInfo;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import androidx.core.graphics.Insets;
@@ -201,29 +202,48 @@ public class BottomSheetView {
      * Lyrics / queue sheet draws edge-to-edge; keep header and content below the status bar.
      */
     private void applyStatusBarInsetsToSheet() {
-        if (rootView == null) return;
+        if (rootView == null) {
+            Log.w("UIChrome", "applyStatusBarInsetsToSheet: rootView null");
+            return;
+        }
+        Log.i("UIChrome", "applyStatusBarInsetsToSheet: listener registered on " + rootView.getClass().getSimpleName());
         ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, insets) -> {
             int top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
+            View sheet = rootView.findViewById(R.id.media_player_bottom_sheet_behavior);
+            String sheetInfo = sheet == null ? "null"
+                    : (sheet.getClass().getSimpleName()
+                    + " h=" + sheet.getHeight()
+                    + " padT=" + sheet.getPaddingTop());
             if (top <= 0) {
+                Log.w("UIChrome", "statusBar top=0 — no pad applied sheet=" + sheetInfo);
                 return insets;
             }
-            View sheet = rootView.findViewById(R.id.media_player_bottom_sheet_behavior);
             if (sheet instanceof ViewGroup && ((ViewGroup) sheet).getChildCount() > 0) {
                 View card = ((ViewGroup) sheet).getChildAt(0);
+                int before = card.getPaddingTop();
                 card.setPadding(
                         card.getPaddingLeft(),
                         top,
                         card.getPaddingRight(),
                         card.getPaddingBottom());
+                Log.i("UIChrome", "sheet card statusPad top "
+                        + before + "→" + top
+                        + " card=" + card.getClass().getSimpleName()
+                        + " h=" + card.getHeight());
             } else if (sheet != null) {
+                int before = sheet.getPaddingTop();
                 sheet.setPadding(
                         sheet.getPaddingLeft(),
                         top,
                         sheet.getPaddingRight(),
                         sheet.getPaddingBottom());
+                Log.i("UIChrome", "sheet statusPad top " + before + "→" + top + " " + sheetInfo);
+            } else {
+                Log.w("UIChrome", "media_player_bottom_sheet_behavior not found");
             }
             return insets;
         });
         ViewCompat.requestApplyInsets(rootView);
+        Log.d("UIChrome", "requestApplyInsets issued");
     }
 }

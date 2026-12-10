@@ -156,21 +156,34 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
     private void observeLibraryAndPlaybackQueue() {
         try {
             var container = HeartBeatzApp.container(requireContext());
+            Log.i(TAG, "observeLibraryAndPlaybackQueue start partyMode=" + partyMode
+                    + " prevQueue=" + prevQueue.size());
             // Keep song map fresh as library finishes scanning
             container.libraryCatalog().getSongs().observe(getViewLifecycleOwner(), map -> {
                 if (map != null) {
                     songTreeMap = map;
+                    Log.d(TAG, "library songs updated mapSize=" + map.size()
+                            + " prevQueue=" + prevQueue.size() + " partyMode=" + partyMode);
                     if (!partyMode && !prevQueue.isEmpty()) {
                         sortItem();
                     }
+                } else {
+                    Log.w(TAG, "library songs updated map=null");
                 }
             });
             // Primary source: PlaybackStateRepository queue LiveData
             var playback = container.playbackRepositoryOrNull();
+            Log.i(TAG, "playbackRepository=" + (playback != null));
             if (playback != null) {
                 playback.getQueue().observe(getViewLifecycleOwner(), queue -> {
-                    if (partyMode) return;
+                    if (partyMode) {
+                        Log.d(TAG, "playback queue ignored (partyMode) size="
+                                + (queue != null ? queue.size() : -1));
+                        return;
+                    }
                     Integer idx = playback.getCurrentQueueIndex().getValue();
+                    Log.i(TAG, "playback queue LiveData size="
+                            + (queue != null ? queue.size() : -1) + " idx=" + idx);
                     onUpdateQueue(queue, idx != null ? idx : -1);
                 });
                 playback.getCurrentQueueIndex().observe(getViewLifecycleOwner(), idx -> {
@@ -344,6 +357,9 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
             }
         }
 
+        Log.i(TAG, "displayItem rows=" + newItems.size()
+                + " adapterWasNull=" + (adapter == null)
+                + " rvAttached=" + (recyclerView.getAdapter() != null));
         if (adapter == null) {
             adapter = new BottomSheetQueueViewAdapter(newItems, playbackViewModel);
             adapter.setViewType(BaseRecyclerViewAdapter.ViewType.LIST);
@@ -351,6 +367,7 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
         } else {
             adapter.setItems(newItems);
         }
+        Log.d(TAG, "displayItem done itemCount=" + adapter.getItemCount());
 
         if (prevIndex >= 0 && prevIndex < newItems.size()) {
             final int scrollTo = prevIndex;
@@ -407,8 +424,23 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
             }
         }
 
-        Log.d(TAG, "sortItem size=" + queue.size() + " resolved=" + songs.size()
-                + " partyMode=" + partyMode + " mapSize=" + map.size());
+        int placeholders = 0;
+        for (Song s : songs) {
+            if (s != null && s.getTitle() != null && s.getTitle().startsWith("Track ")) {
+                placeholders++;
+            }
+        }
+        Log.i(TAG, "sortItem size=" + queue.size()
+                + " resolved=" + songs.size()
+                + " placeholders=" + placeholders
+                + " partyMode=" + partyMode
+                + " mapSize=" + map.size()
+                + " prevIndex=" + prevIndex
+                + " adapter=" + (adapter != null)
+                + " rv=" + (recyclerView != null));
+        if (!queue.isEmpty() && songs.isEmpty()) {
+            Log.e(TAG, "queue non-empty but zero songs resolved — ids=" + queue);
+        }
         displayItem(songs);
     }
 
@@ -423,10 +455,16 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
         if (!viewReady || recyclerView == null) {
             pendingQueue = queue != null ? new ArrayList<>(queue) : new ArrayList<>();
             pendingQueueIndex = queueIndex;
-            Log.d(TAG, "onUpdateQueue deferred (view not ready) size="
-                    + (queue != null ? queue.size() : 0));
+            Log.w(TAG, "onUpdateQueue deferred viewReady=" + viewReady
+                    + " rvNull=" + (recyclerView == null)
+                    + " size=" + (queue != null ? queue.size() : 0)
+                    + " idx=" + queueIndex);
             return;
         }
+        Log.i(TAG, "onUpdateQueue size=" + (queue != null ? queue.size() : -1)
+                + " idx=" + queueIndex
+                + " partyMode=" + partyMode
+                + " mapSize=" + (songTreeMap != null ? songTreeMap.size() : -1));
 
         if (queueIndex != prevIndex) {
             prevIndex = queueIndex;
