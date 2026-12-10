@@ -197,14 +197,6 @@ public class BottomSheetView {
         return this.rootView.findViewById(id);
     }
 
-
-}
-
-    /**
-     * Lyrics / queue sheet draws edge-to-edge; keep header and content below the status bar
-     * so the chrome above the sheet (mini controls) does not collide with system icons.
-     */
-
     /**
      * Lyrics / queue sheet draws edge-to-edge; keep header and content below the status bar.
      */
@@ -234,3 +226,4 @@ public class BottomSheetView {
         });
         ViewCompat.requestApplyInsets(rootView);
     }
+}
