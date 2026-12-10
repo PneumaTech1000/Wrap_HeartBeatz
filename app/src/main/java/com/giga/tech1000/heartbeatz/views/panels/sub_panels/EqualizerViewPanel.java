@@ -22,7 +22,6 @@ import com.giga.tech1000.heartbeatz.views.SpectrumView;
 import com.giga.tech1000.heartbeatz.views.knobs.KnobView;
 import com.giga.tech1000.media_player.engine.AudioEngine;
 import com.google.android.material.button.MaterialButton;
-import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.materialswitch.MaterialSwitch;
@@ -36,10 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * Production equalizer UI — drives native {@link com.giga.tech1000.soundengine.SoundEngine}
- * through {@link AudioEngine} / {@link EqualizerViewModel}.
- */
+
 public final class EqualizerViewPanel {
 
     private static final int BAND_COUNT = 10;
@@ -55,6 +51,7 @@ public final class EqualizerViewPanel {
 
     private final Context context;
     private final View rootView;
+    @NonNull
     private final EqualizerViewModel vm;
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -168,7 +165,7 @@ public final class EqualizerViewPanel {
     };
 
     @Nullable
-    private androidx.lifecycle.LifecycleOwner lifecycleOwner;
+    private final LifecycleOwner lifecycleOwner;
 
     public EqualizerViewPanel(
             @NonNull FragmentHome fragment,
@@ -396,8 +393,7 @@ public final class EqualizerViewPanel {
         if (presetGroup != null) {
             for (int i = 0; i < presetGroup.getChildCount(); i++) {
                 View child = presetGroup.getChildAt(i);
-                if (!(child instanceof Chip)) continue;
-                Chip chip = (Chip) child;
+                if (!(child instanceof Chip chip)) continue;
                 chip.setOnClickListener(v -> {
                     pushHistory();
                     String name = chip.getText() != null ? chip.getText().toString() : "";
@@ -897,11 +893,13 @@ public final class EqualizerViewPanel {
 
     // ── Engine apply ──────────────────────────────────────────────────────
 
-    private final Runnable persistOutputDebounced = () -> {
+    private final Runnable persistOutputDebounced = this::persistOutputProfileSafe;
+
+    private void persistOutputProfileSafe() {
         try {
             vm.persistCurrentOutputProfile();
         } catch (Exception ignored) { }
-    };
+    }
 
     private void applyAllBandsToEngine() {
         List<ParametricEQBand> bands = vm.getEqBands().getValue();
