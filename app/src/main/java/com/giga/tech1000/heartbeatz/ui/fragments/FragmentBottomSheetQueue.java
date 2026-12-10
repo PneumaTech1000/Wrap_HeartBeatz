@@ -56,6 +56,9 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
 
     /** When true, list is driven by party queue; local Media3 updates are ignored. */
     private boolean partyMode;
+    @Nullable private List<Integer> pendingQueue;
+    private int pendingQueueIndex = -1;
+    private boolean viewReady;
 
     /** Required for FragmentStateAdapter recreation. */
     public FragmentBottomSheetQueue() {}
@@ -138,9 +141,58 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
         }
 
         bindPartyQueueObservers();
+        observeLibraryAndPlaybackQueue();
+        viewReady = true;
 
-        // Safe with empty prevQueue — no NPE
-        sortItem();
+        // Flush any updates that arrived before the view was ready
+        if (pendingQueue != null) {
+            onUpdateQueue(pendingQueue, pendingQueueIndex);
+            pendingQueue = null;
+        } else {
+            sortItem();
+        }
+    }
+
+    private void observeLibraryAndPlaybackQueue() {
+        try {
+            var container = HeartBeatzApp.container(requireContext());
+            // Keep song map fresh as library finishes scanning
+            container.libraryCatalog().getSongs().observe(getViewLifecycleOwner(), map -> {
+                if (map != null) {
+                    songTreeMap = map;
+                    if (!partyMode && !prevQueue.isEmpty()) {
+                        sortItem();
+                    }
+                }
+            });
+            // Primary source: PlaybackStateRepository queue LiveData
+            var playback = container.playbackRepositoryOrNull();
+            if (playback != null) {
+                playback.getQueue().observe(getViewLifecycleOwner(), queue -> {
+                    if (partyMode) return;
+                    Integer idx = playback.getCurrentQueueIndex().getValue();
+                    onUpdateQueue(queue, idx != null ? idx : -1);
+                });
+                playback.getCurrentQueueIndex().observe(getViewLifecycleOwner(), idx -> {
+                    if (partyMode) return;
+                    if (idx != null && idx != prevIndex) {
+                        prevIndex = idx;
+                        if (adapter != null && prevIndex >= 0 && prevIndex < adapter.getItemCount()) {
+                            final int scrollTo = prevIndex;
+                            if (recyclerView != null) {
+                                recyclerView.post(() -> {
+                                    if (recyclerView != null && scrollTo < adapter.getItemCount()) {
+                                        recyclerView.smoothScrollToPosition(scrollTo);
+                                    }
+                                });
+                            }
+                        }
+                    }
+                });
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "observeLibraryAndPlaybackQueue skipped", e);
+        }
     }
 
     /**
@@ -318,21 +370,45 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
             prevQueue = queue;
         }
 
-        TreeMap<Integer, Song> map = songTreeMap;
-        if (map == null) {
-            map = new TreeMap<>();
-        }
+        // Always refresh cache snapshot
+        try {
+            TreeMap<Integer, Song> latest =
+                    HeartBeatzApp.container(requireContext()).libraryCatalog().getCachedSongs();
+            if (latest != null && !latest.isEmpty()) {
+                songTreeMap = latest;
+            }
+        } catch (Exception ignored) { }
+
+        TreeMap<Integer, Song> map = songTreeMap != null ? songTreeMap : new TreeMap<>();
 
         for (Integer id : queue) {
             if (id == null) continue;
             Song song = map.get(id);
+            if (song == null) {
+                // Fallback: linear scan (ids may not match map keys in edge cases)
+                for (Song s : map.values()) {
+                    if (s != null && (int) s.getId() == id) {
+                        song = s;
+                        break;
+                    }
+                }
+            }
             if (song != null) {
                 songs.add(song);
+            } else {
+                // Placeholder so the queue row is never silently dropped
+                Song placeholder = new Song();
+                try {
+                    placeholder.setId(id);
+                    placeholder.setTitle("Track " + id);
+                    placeholder.setArtist("");
+                } catch (Exception ignored) { }
+                songs.add(placeholder);
             }
         }
 
         Log.d(TAG, "sortItem size=" + queue.size() + " resolved=" + songs.size()
-                + " partyMode=" + partyMode);
+                + " partyMode=" + partyMode + " mapSize=" + map.size());
         displayItem(songs);
     }
 
@@ -341,6 +417,14 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
         // Party owns the list while live
         if (partyMode) {
             Log.d(TAG, "onUpdateQueue ignored (partyMode)");
+            return;
+        }
+
+        if (!viewReady || recyclerView == null) {
+            pendingQueue = queue != null ? new ArrayList<>(queue) : new ArrayList<>();
+            pendingQueueIndex = queueIndex;
+            Log.d(TAG, "onUpdateQueue deferred (view not ready) size="
+                    + (queue != null ? queue.size() : 0));
             return;
         }
 
@@ -353,7 +437,7 @@ public class FragmentBottomSheetQueue extends Fragment implements BottomSheetQue
             prevQueue = new ArrayList<>();
         }
 
-        if (songTreeMap == null) {
+        if (songTreeMap == null || songTreeMap.isEmpty()) {
             try {
                 songTreeMap = HeartBeatzApp.container(requireContext()).libraryCatalog().getCachedSongs();
             } catch (Exception ignored) {

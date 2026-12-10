@@ -4,6 +4,10 @@ import com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp;
 
 import android.net.nsd.NsdServiceInfo;
 import android.view.View;
+import android.view.ViewGroup;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 
@@ -83,6 +87,8 @@ public class BottomSheetView {
         });
 
         closeBottomSheet.setOnClickListener(v -> toggleCloseBtn());
+
+        applyStatusBarInsetsToSheet();
 
         isVisible.observe(HeartBeatzApp.container(rootView.getContext()).requireUiThread().getLifecycleOwner(), isVisible -> {
             if (isVisible) {
@@ -193,3 +199,38 @@ public class BottomSheetView {
 
 
 }
+
+    /**
+     * Lyrics / queue sheet draws edge-to-edge; keep header and content below the status bar
+     * so the chrome above the sheet (mini controls) does not collide with system icons.
+     */
+
+    /**
+     * Lyrics / queue sheet draws edge-to-edge; keep header and content below the status bar.
+     */
+    private void applyStatusBarInsetsToSheet() {
+        if (rootView == null) return;
+        ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, insets) -> {
+            int top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
+            if (top <= 0) {
+                return insets;
+            }
+            View sheet = rootView.findViewById(R.id.media_player_bottom_sheet_behavior);
+            if (sheet instanceof ViewGroup && ((ViewGroup) sheet).getChildCount() > 0) {
+                View card = ((ViewGroup) sheet).getChildAt(0);
+                card.setPadding(
+                        card.getPaddingLeft(),
+                        top,
+                        card.getPaddingRight(),
+                        card.getPaddingBottom());
+            } else if (sheet != null) {
+                sheet.setPadding(
+                        sheet.getPaddingLeft(),
+                        top,
+                        sheet.getPaddingRight(),
+                        sheet.getPaddingBottom());
+            }
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(rootView);
+    }

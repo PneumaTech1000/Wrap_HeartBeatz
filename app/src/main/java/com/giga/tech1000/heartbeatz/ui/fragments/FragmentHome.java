@@ -740,6 +740,7 @@ public class FragmentHome extends Fragment implements DisplayMarginCallback, OnB
                     .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.NONE)
                     .build();
         });
+        ViewCompat.requestApplyInsets(root);
     }
 
     private void setupMotionLayoutTransitions() {
