@@ -416,4 +416,37 @@ public class RootMediaPlayerPanel extends BasePanelView implements OnBackPressed
 
 
 
+
+    /**
+     * Status bar inset is applied only on the mini bar. Expanded sheet offset uses the
+     * mini's full measured height (body + status padding) so the sheet stops below the mini.
+     */
+    private void bindMiniBarStatusInset(@NonNull View mini, @NonNull View sheetHost) {
+        ViewCompat.setOnApplyWindowInsetsListener(mini, (v, insets) -> {
+            int statusTop = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
+            int body = getResources().getDimensionPixelSize(R.dimen.media_player_bar_height);
+            int reserve = body + Math.max(0, statusTop);
+
+            ViewGroup.LayoutParams lp = v.getLayoutParams();
+            if (lp != null && lp.height != reserve) {
+                lp.height = reserve;
+                v.setLayoutParams(lp);
+            }
+            v.setPadding(v.getPaddingLeft(), statusTop, v.getPaddingRight(), v.getPaddingBottom());
+
+            if (bottomSheetBehavior != null) {
+                bottomSheetBehavior.setMediaPlayerBarHeight(reserve);
+            }
+            View parent = sheetHost.getParent() instanceof View ? (View) sheetHost.getParent() : null;
+            if (parent != null) {
+                parent.requestLayout();
+            } else {
+                sheetHost.requestLayout();
+            }
+            android.util.Log.i("UIChrome", "mini inset statusTop=" + statusTop
+                    + " body=" + body + " expandedReserve=" + reserve);
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(mini);
+    }
 }
