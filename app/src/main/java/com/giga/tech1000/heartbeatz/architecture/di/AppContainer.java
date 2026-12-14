@@ -23,6 +23,7 @@ import com.giga.tech1000.heartbeatz.architecture.session.FirebasePartySession;
 import com.giga.tech1000.heartbeatz.architecture.session.PartySession;
 import com.giga.tech1000.heartbeatz.observers.LibraryObservers;
 import com.giga.tech1000.heartbeatz.ui.UIThread;
+import com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator;
 import com.giga.tech1000.heartbeatz.view_models.LibrarySetViewModel;
 import com.giga.tech1000.heartbeatz.view_models.SessionIdViewModel;
 import com.giga.tech1000.media_player.repository.LibraryCatalog;
@@ -54,7 +55,7 @@ public final class AppContainer {
     private final FreeShelfRepository freeShelfRepository;
     private final LibraryScanCoordinator libraryScanCoordinator;
     private final PartyLiveBridge partyLiveBridge;
-    private final com.giga.tech1000.heartbeatz.ui.chrome.PlayerChromeCoordinator playerChromeCoordinator;
+    private final PlayerChromeCoordinator playerChromeCoordinator;
 
     @Nullable private UIThread uiThread;
     @Nullable private PlaybackStateRepository playbackStateRepository;

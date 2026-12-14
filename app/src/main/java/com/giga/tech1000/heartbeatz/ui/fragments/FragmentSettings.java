@@ -11,6 +11,7 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatDelegate;
@@ -27,6 +28,7 @@ import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.slider.Slider;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
+import com.realgear.multislidinguppanel.MultiSlidingUpPanelLayout;
 
 /**
  * In-app Settings screen hosted in {@code root_container_view}.
@@ -55,6 +57,15 @@ public class FragmentSettings extends Fragment {
 
         MaterialToolbar toolbar = view.findViewById(R.id.settings_toolbar);
         toolbar.setNavigationOnClickListener(v -> close());
+
+        requireActivity().getOnBackPressedDispatcher().addCallback(
+                getViewLifecycleOwner(),
+                new OnBackPressedCallback(true) {
+                    @Override
+                    public void handleOnBackPressed() {
+                        close(); // restoreBottomNav + pop/remove
+                    }
+                });
 
         // B5: dynamic bottom pad so mini player + nav never cover settings rows
         View scroll = view.findViewById(R.id.settings_scroll);
@@ -350,6 +361,7 @@ public class FragmentSettings extends Fragment {
     }
 
     private void close() {
+        restoreBottomNav();
         if (getParentFragmentManager().getBackStackEntryCount() > 0) {
             getParentFragmentManager().popBackStack();
         } else {
@@ -357,6 +369,22 @@ public class FragmentSettings extends Fragment {
                     .beginTransaction()
                     .remove(this)
                     .commitAllowingStateLoss();
+        }
+    }
+
+    private void restoreBottomNav() {
+        try {
+            var ui = HeartBeatzApp.container(requireContext()).requireUiThread();
+            var nav = ui.getNavigationPanel();
+            if (nav != null) {
+                nav.isHidden = false;
+                nav.setPanelState(MultiSlidingUpPanelLayout.COLLAPSED);
+                if (nav.getMultiSlidingUpPanel() != null) {
+                    nav.getMultiSlidingUpPanel().requestLayout();
+                }
+            }
+            ui.publishPlayerChrome();
+        } catch (Exception ignored) {
         }
     }
 

@@ -57,6 +57,7 @@ import com.giga.tech1000.heartbeatz.view_models.LibrarySetViewModel;
 import com.giga.tech1000.heartbeatz.view_models.SongInfoPanelViewModel;
 import com.giga.tech1000.heartbeatz.view_models.extended_models.EqualizerViewModel;
 import com.giga.tech1000.heartbeatz.view_models.extended_models.PlaybackCacheViewModel;
+import com.giga.tech1000.heartbeatz.views.panels.RootNavigationBarPanel;
 import com.giga.tech1000.heartbeatz.views.panels.sub_panels.EditSongInfoPanel;
 import com.giga.tech1000.heartbeatz.views.panels.sub_panels.EqualizerViewPanel;
 import com.giga.tech1000.heartbeatz.views.panels.sub_panels.RootMediaDetailsWithImgPanel;
@@ -77,6 +78,7 @@ import android.content.Intent;
 
 import com.giga.tech1000.heartbeatz.LoginActivity;
 import com.giga.tech1000.heartbeatz.SignUpActivity;
+import com.realgear.multislidinguppanel.MultiSlidingUpPanelLayout;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -378,10 +380,11 @@ public class FragmentHome extends Fragment implements DisplayMarginCallback, OnB
             }
             return true;
         } else if (itemId == R.id.nav_settings) {
-            FragmentSettings.open(requireActivity());
+            // FragmentSettings.open(requireActivity());
+            openSettings();
             return true;
         } else if (itemId == R.id.nav_equalizer) {
-            // Equalizer is opened from library chrome if available
+            openEqualizer();
             return true;
         }
         return true;
@@ -449,6 +452,8 @@ public class FragmentHome extends Fragment implements DisplayMarginCallback, OnB
                 return true;
             } else if (id == R.id.menu_settings) {
                 // Handle Settings
+                // FragmentSettings.open(requireActivity());
+                openSettings();
                 return true;
             } else if (id == R.id.menu_about) {
                 // Handle About
@@ -814,6 +819,25 @@ public class FragmentHome extends Fragment implements DisplayMarginCallback, OnB
 
     private void openEqualizer() {
         displayEqualizerPanel();
+    }
+
+    private void openSettings() {
+        try {
+            var ui = HeartBeatzApp.container(requireContext()).requireUiThread();
+            var nav = ui.getNavigationPanel();
+            if (nav != null) {
+                nav.isHidden = true;
+                nav.setPanelState(MultiSlidingUpPanelLayout.HIDDEN);
+                if (nav.getMultiSlidingUpPanel() != null) {
+                    nav.getMultiSlidingUpPanel().requestLayout();
+                }
+            }
+            // Keep list padding in sync (mini may still show)
+            ui.publishPlayerChrome();
+        } catch (Exception e) {
+            android.util.Log.w("FragmentHome", "hide nav for settings failed", e);
+        }
+        FragmentSettings.open(requireActivity());
     }
 
 
