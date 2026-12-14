@@ -6,6 +6,8 @@ import android.net.nsd.NsdServiceInfo;
 import android.util.DisplayMetrics;
 import android.view.LayoutInflater;
 import android.view.View;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.ViewCompat;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
@@ -41,6 +43,8 @@ public class RootMediaPlayerPanel extends BasePanelView implements OnBackPressed
     private MediaPlayerBarView mediaPlayerBarView;
     private MediaPlayerView mediaPlayerView;
     private BottomSheetView bottomSheetView;
+    private CustomBottomSheetBehavior<FrameLayout> bottomSheetBehavior;
+    private View miniPlayerRoot;
 
     private boolean isFirstPlay = true;
     private boolean isStarted = false;
@@ -93,8 +97,9 @@ public class RootMediaPlayerPanel extends BasePanelView implements OnBackPressed
 
         mediaPlayerView = new MediaPlayerView(fullMediaPlayerView, this);
         mediaPlayerBarView = new MediaPlayerBarView(miniMediaPlayerView, this);
+        miniPlayerRoot = miniMediaPlayerView;
 
-        CustomBottomSheetBehavior<FrameLayout> bottomSheetBehavior = CustomBottomSheetBehavior.from(bottomSheetBehaviourView);
+        bottomSheetBehavior = CustomBottomSheetBehavior.from(bottomSheetBehaviourView);
         bottomSheetBehavior.setSkipAnchored(false);
         bottomSheetBehavior.setAllowUserDragging(false);
 
@@ -106,10 +111,12 @@ public class RootMediaPlayerPanel extends BasePanelView implements OnBackPressed
 
         bottomSheetBehavior.setAnchorOffset((int) (dm.heightPixels * 0.75F));
         bottomSheetBehavior.setPeekHeight(getResources().getDimensionPixelSize(R.dimen.pager_bottom_height));
+        // Initial reserve = peak only; status inset applied via mini WindowInsets below
         bottomSheetBehavior.setMediaPlayerBarHeight(getPeakHeight());
         bottomSheetBehavior.setState(CustomBottomSheetBehavior.STATE_COLLAPSED);
 
         bottomSheetView = new BottomSheetView(this, bottomSheetBehavior, bottomSheetBehaviourView);
+        bindMiniBarStatusInset(miniMediaPlayerView, bottomSheetBehaviourView);
 
 
         bottomSheetBehavior.addBottomSheetCallback(new CustomBottomSheetBehavior.BottomSheetCallback() {

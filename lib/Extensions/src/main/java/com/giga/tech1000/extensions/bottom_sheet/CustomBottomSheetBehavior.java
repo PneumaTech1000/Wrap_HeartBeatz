@@ -272,8 +272,9 @@ public class CustomBottomSheetBehavior<V extends View> extends CoordinatorLayout
         int peekHeight;
         // Inside public boolean onLayoutChild(...)
 
-        mExpandedOffset = Math.max(0, mediaPlayerBarHeight); // <-- THIS IS THE FIX
-        mAnchorOffset = Math.max(mParentHeight / 2, mExpandedOffset); // Anchor should respect the new expanded offset
+        // Reserve top space for the mini bar (height already includes status-bar padding when set by UI)
+        mExpandedOffset = Math.max(0, mediaPlayerBarHeight);
+        mAnchorOffset = Math.max(mParentHeight / 2, mExpandedOffset);
         if (mPeekHeightAuto) {
             if (mPeekHeightMin == 0) {
                 mPeekHeightMin = parent.getResources().getDimensionPixelSize(com.google.android.material.R.dimen.design_bottom_sheet_peek_height_min);
