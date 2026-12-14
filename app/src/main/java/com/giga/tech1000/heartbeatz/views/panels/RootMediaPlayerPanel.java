@@ -45,6 +45,8 @@ public class RootMediaPlayerPanel extends BasePanelView implements OnBackPressed
     private BottomSheetView bottomSheetView;
     private CustomBottomSheetBehavior<FrameLayout> bottomSheetBehavior;
     private View miniPlayerRoot;
+    private View sheetHostView;
+    private int lastStatusBarInset;
 
     private boolean isFirstPlay = true;
     private boolean isStarted = false;
@@ -116,7 +118,9 @@ public class RootMediaPlayerPanel extends BasePanelView implements OnBackPressed
         bottomSheetBehavior.setState(CustomBottomSheetBehavior.STATE_COLLAPSED);
 
         bottomSheetView = new BottomSheetView(this, bottomSheetBehavior, bottomSheetBehaviourView);
+        sheetHostView = bottomSheetBehaviourView;
         bindMiniBarStatusInset(miniMediaPlayerView, bottomSheetBehaviourView);
+        applyMiniChromeForPanelState(getPanelState());
 
 
         bottomSheetBehavior.addBottomSheetCallback(new CustomBottomSheetBehavior.BottomSheetCallback() {
@@ -167,6 +171,7 @@ public class RootMediaPlayerPanel extends BasePanelView implements OnBackPressed
         // Never call nav.hidePanel()/collapsePanel() — those call setSlidingUpPanel()
         // and steal the active sliding panel (breaks expand).
         // Only mutate isHidden + setPanelState + requestLayout.
+        applyMiniChromeForPanelState(i);
         boolean miniVisible = (i == MultiSlidingUpPanelLayout.COLLAPSED) && !isUserHidden();
         boolean fullVisible = (i == MultiSlidingUpPanelLayout.EXPANDED);
         boolean playerHidden = (i == MultiSlidingUpPanelLayout.HIDDEN) || isUserHidden();
@@ -418,35 +423,62 @@ public class RootMediaPlayerPanel extends BasePanelView implements OnBackPressed
 
 
     /**
-     * Status bar inset is applied only on the mini bar. Expanded sheet offset uses the
-     * mini's full measured height (body + status padding) so the sheet stops below the mini.
+     * Cache status-bar inset only. Actual mini padding/height depends on panel state:
+     * collapsed at bottom = body height only (sits above nav); expanded = body + status.
      */
     private void bindMiniBarStatusInset(@NonNull View mini, @NonNull View sheetHost) {
         ViewCompat.setOnApplyWindowInsetsListener(mini, (v, insets) -> {
-            int statusTop = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
-            int body = getResources().getDimensionPixelSize(R.dimen.media_player_bar_height);
-            int reserve = body + Math.max(0, statusTop);
-
-            ViewGroup.LayoutParams lp = v.getLayoutParams();
-            if (lp != null && lp.height != reserve) {
-                lp.height = reserve;
-                v.setLayoutParams(lp);
-            }
-            v.setPadding(v.getPaddingLeft(), statusTop, v.getPaddingRight(), v.getPaddingBottom());
-
-            if (bottomSheetBehavior != null) {
-                bottomSheetBehavior.setMediaPlayerBarHeight(reserve);
-            }
-            View parent = sheetHost.getParent() instanceof View ? (View) sheetHost.getParent() : null;
-            if (parent != null) {
-                parent.requestLayout();
-            } else {
-                sheetHost.requestLayout();
-            }
-            android.util.Log.i("UIChrome", "mini inset statusTop=" + statusTop
-                    + " body=" + body + " expandedReserve=" + reserve);
+            lastStatusBarInset = Math.max(0, insets.getInsets(WindowInsetsCompat.Type.statusBars()).top);
+            applyMiniChromeForPanelState(getPanelState());
             return insets;
         });
         ViewCompat.requestApplyInsets(mini);
+    }
+
+    /**
+     * Collapsed mini is bottom chrome above the nav — no status padding, peak = bar body.
+     * Expanded mini is top chrome under the status bar — pad + grow height; sheet reserves that.
+     */
+    private void applyMiniChromeForPanelState(int panelState) {
+        View mini = miniPlayerRoot;
+        if (mini == null) return;
+
+        int body = getResources().getDimensionPixelSize(R.dimen.media_player_bar_height);
+        boolean atTop = panelState == MultiSlidingUpPanelLayout.EXPANDED;
+        int statusTop = atTop ? lastStatusBarInset : 0;
+        int height = body + statusTop;
+
+        ViewGroup.LayoutParams lp = mini.getLayoutParams();
+        if (lp != null && lp.height != height) {
+            lp.height = height;
+            mini.setLayoutParams(lp);
+        }
+        if (mini.getPaddingTop() != statusTop) {
+            mini.setPadding(mini.getPaddingLeft(), statusTop, mini.getPaddingRight(), mini.getPaddingBottom());
+        }
+
+        // MultiSliding peak must match collapsed mini height so it sits on the nav, not under it
+        try {
+            setPeakHeight(body);
+        } catch (Exception ignored) {
+        }
+
+        if (bottomSheetBehavior != null) {
+            // Sheet expanded offset only needs status+body when full player is up
+            bottomSheetBehavior.setMediaPlayerBarHeight(atTop ? height : body);
+        }
+
+        View host = sheetHostView;
+        if (host != null) {
+            View parent = host.getParent() instanceof View ? (View) host.getParent() : null;
+            if (parent != null) parent.requestLayout();
+            else host.requestLayout();
+        }
+        if (getMultiSlidingUpPanel() != null) {
+            getMultiSlidingUpPanel().requestLayout();
+        }
+        android.util.Log.i("UIChrome", "mini chrome panelState=" + panelState
+                + " atTop=" + atTop + " statusTop=" + statusTop
+                + " height=" + height + " peakBody=" + body);
     }
 }
