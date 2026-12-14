@@ -8,12 +8,10 @@ import android.view.ViewGroup;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.OptIn;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
-import androidx.media3.common.util.UnstableApi;
 
 import com.giga.tech1000.heartbeatz.R;
 import com.giga.tech1000.heartbeatz.views.panels.RootMediaPlayerPanel;
@@ -27,7 +25,6 @@ import com.realgear.multislidinguppanel.MultiSlidingUpPanelLayout;
  * keeps mini + nav elevated. This coordinator only publishes padding so content
  * is not obscured, and never creates a second player.
  */
-@OptIn(markerClass = UnstableApi.class)
 public final class PlayerChromeCoordinator {
 
     private static final String TAG = "PlayerChrome";

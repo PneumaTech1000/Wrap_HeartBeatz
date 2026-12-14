@@ -34,10 +34,10 @@ public class HeartBeatzApp extends Application {
         FirebaseDatabase.getInstance().setPersistenceEnabled(true);
 
         settingRepository = new SettingRepository(this);
-        if (settingRepository.getCached() != null) {
-            cachedSettings = settingRepository.getCached();
-            applyTheme(cachedSettings.themeMode);
-        }
+        // Room load is async; prefs already seeded the cache. Await briefly then apply theme.
+        settingRepository.awaitReady(1500);
+        cachedSettings = settingRepository.requireCached();
+        applyTheme(settingRepository.getThemeMode());
 
         appContainer = new AppContainer(this);
     }
@@ -63,7 +63,12 @@ public class HeartBeatzApp extends Application {
     }
 
     public SettingEntity settingsSnapshot() {
-        return cachedSettings;
+        SettingEntity live = settingRepository != null ? settingRepository.getCached() : null;
+        if (live != null) {
+            cachedSettings = live;
+            return live;
+        }
+        return cachedSettings != null ? cachedSettings : new SettingEntity();
     }
 
     /** @deprecated use instance {@link #settings()} via {@link #get(Context)} */

@@ -19,6 +19,7 @@ import androidx.fragment.app.Fragment;
 
 import com.giga.tech1000.heartbeatz.R;
 import com.giga.tech1000.heartbeatz.app_worker.HeartBeatzApp;
+import com.giga.tech1000.media_player.database.setting.SettingRepository;
 import com.giga.tech1000.media_player.models.extended_models.SettingEntity;
 import com.giga.tech1000.media_player.utils.enums.ThemeMode;
 import com.google.android.material.appbar.MaterialToolbar;
@@ -137,26 +138,34 @@ public class FragmentSettings extends Fragment {
         Slider crossfade = view.findViewById(R.id.slider_crossfade);
         TextView crossfadeVal = view.findViewById(R.id.txt_crossfade_val);
 
-        // P6 transitions — wire to PlaybackTransitionSettings
+        SettingRepository settings = HeartBeatzApp.get(requireContext()).settings();
         try {
             com.giga.tech1000.media_player.engine.PlaybackTransitionSettings ts =
                     new com.giga.tech1000.media_player.engine.PlaybackTransitionSettings(requireContext());
-            gapless.setChecked(ts.isGaplessEnabled());
-            float sec = ts.getCrossfadeMs() / 1000f;
+            boolean gap = settings.getBoolean(SettingRepository.K_GAPLESS, ts.isGaplessEnabled());
+            int xfMs = settings.getInt(SettingRepository.K_CROSSFADE_MS, ts.getCrossfadeMs());
+            gapless.setChecked(gap);
+            if (replay != null) {
+                replay.setChecked(settings.getBoolean(SettingRepository.K_REPLAY_GAIN, false));
+            }
+            float sec = xfMs / 1000f;
             crossfade.setValue(Math.min(crossfade.getValueTo(), Math.max(crossfade.getValueFrom(), sec)));
             crossfadeVal.setText(String.format(java.util.Locale.US, "%.1fs", sec));
         } catch (Exception ignored) { }
 
         gapless.setOnCheckedChangeListener((b, checked) -> {
-            persistHint("gapless", checked);
-            applyTransitions(gapless.isChecked(), crossfade.getValue());
+            settings.putBoolean(SettingRepository.K_GAPLESS, checked);
+            applyTransitions(checked, crossfade.getValue());
         });
-        replay.setOnCheckedChangeListener((b, checked) ->
-                persistHint("replay_gain", checked));
+        if (replay != null) {
+            replay.setOnCheckedChangeListener((b, checked) ->
+                    settings.putBoolean(SettingRepository.K_REPLAY_GAIN, checked));
+        }
 
         crossfade.addOnChangeListener((slider, value, fromUser) -> {
             if (fromUser) {
                 crossfadeVal.setText(String.format(java.util.Locale.US, "%.1fs", value));
+                settings.putInt(SettingRepository.K_CROSSFADE_MS, Math.round(value * 1000f));
                 applyTransitions(gapless.isChecked(), value);
             }
         });
@@ -180,25 +189,43 @@ public class FragmentSettings extends Fragment {
         MaterialSwitch lock = view.findViewById(R.id.switch_lock_screen);
         MaterialSwitch keepOn = view.findViewById(R.id.switch_keep_screen_on);
 
+        SettingRepository settings = HeartBeatzApp.get(requireContext()).settings();
         try {
-            SettingEntity s = HeartBeatzApp.get(requireContext()).settingsSnapshot();
-            if (s != null) {
-                keepOn.setChecked(s.keepScreenOn);
+            SettingEntity s = settings.requireCached();
+            if (keepOn != null) keepOn.setChecked(s.keepScreenOn);
+            if (autoPause != null) {
+                autoPause.setChecked(settings.getBoolean(SettingRepository.K_AUTO_PAUSE, false));
+            }
+            if (resume != null) {
+                resume.setChecked(settings.getBoolean(SettingRepository.K_RESUME_RECONNECT, true));
+            }
+            if (lock != null) {
+                lock.setChecked(settings.getBoolean(SettingRepository.K_LOCK_SCREEN, true));
             }
         } catch (Exception ignored) {
         }
 
-        keepOn.setOnCheckedChangeListener((b, checked) -> {
-            try {
-                HeartBeatzApp.get(requireContext()).settings().update(s -> s.keepScreenOn = checked);
-            } catch (Exception e) {
-                Toast.makeText(requireContext(), "Could not save", Toast.LENGTH_SHORT).show();
-            }
-        });
-
-        autoPause.setOnCheckedChangeListener((b, c) -> persistHint("auto_pause", c));
-        resume.setOnCheckedChangeListener((b, c) -> persistHint("resume_reconnect", c));
-        lock.setOnCheckedChangeListener((b, c) -> persistHint("lock_screen", c));
+        if (keepOn != null) {
+            keepOn.setOnCheckedChangeListener((b, checked) -> {
+                try {
+                    settings.update(s -> s.keepScreenOn = checked);
+                } catch (Exception e) {
+                    Toast.makeText(requireContext(), "Could not save", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        if (autoPause != null) {
+            autoPause.setOnCheckedChangeListener((b, c) ->
+                    settings.putBoolean(SettingRepository.K_AUTO_PAUSE, c));
+        }
+        if (resume != null) {
+            resume.setOnCheckedChangeListener((b, c) ->
+                    settings.putBoolean(SettingRepository.K_RESUME_RECONNECT, c));
+        }
+        if (lock != null) {
+            lock.setOnCheckedChangeListener((b, c) ->
+                    settings.putBoolean(SettingRepository.K_LOCK_SCREEN, c));
+        }
     }
 
     private void bindLibrary(View view) {
@@ -278,10 +305,10 @@ public class FragmentSettings extends Fragment {
 
     private void bindTheme(View view) {
         MaterialButtonToggleGroup group = view.findViewById(R.id.theme_toggle_group);
+        if (group == null) return;
         ThemeMode current = ThemeMode.SYSTEM;
         try {
-            SettingEntity s = HeartBeatzApp.get(requireContext()).settingsSnapshot();
-            if (s != null && s.themeMode != null) current = s.themeMode;
+            current = HeartBeatzApp.get(requireContext()).settings().getThemeMode();
         } catch (Exception ignored) {
         }
 
@@ -310,10 +337,11 @@ public class FragmentSettings extends Fragment {
                 appCompatMode = AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
                 uiModeManagerMode = -1; // follow system via AppCompat only
             }
-            // Persist first so Application re-applies after process restart
+            // Persist theme synchronously to prefs + Room, then apply night mode
             try {
-                HeartBeatzApp.get(requireContext()).settings().update(s -> s.themeMode = mode);
-            } catch (Exception ignored) {
+                HeartBeatzApp.get(requireContext()).settings().setThemeMode(mode);
+            } catch (Exception e) {
+                android.util.Log.w(TAG, "theme save failed", e);
             }
             applyNightMode(appCompatMode, uiModeManagerMode);
             android.util.Log.i("UIChrome", "theme selected mode=" + mode);
@@ -332,8 +360,11 @@ public class FragmentSettings extends Fragment {
     }
 
     private void persistHint(String key, boolean value) {
-        // Reserved for SettingsRepository expansion; keep UX responsive
-        android.util.Log.d(TAG, "setting " + key + "=" + value);
+        try {
+            HeartBeatzApp.get(requireContext()).settings().putBoolean(key, value);
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "persist " + key + " failed", e);
+        }
     }
 
 

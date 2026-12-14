@@ -88,7 +88,7 @@
     <string name="signup_subtitle">Create an account to start your journey</string>
     <string name="full_name">Full Name</string>
     <string name="email">Email</string>
-    <string name="create_account">Sign Up</string>
+    <string name="create_account">Create Account</string>
     <string name="or_divider">OR</string>
     <string name="signup_with_google">Sign up with Google</string>
     <string name="already_have_account">Already have an account? Sign In</string>

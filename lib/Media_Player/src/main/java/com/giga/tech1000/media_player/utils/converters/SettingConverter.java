@@ -53,12 +53,17 @@ public class SettingConverter {
     // ===== ThemeMode stays string-based =====
     @TypeConverter
     public static String fromThemeMode(ThemeMode mode) {
-        return mode.name();
+        return mode != null ? mode.name() : ThemeMode.SYSTEM.name();
     }
 
     @TypeConverter
     public static ThemeMode toThemeMode(String value) {
-        return ThemeMode.valueOf(value);
+        if (value == null || value.isEmpty()) return ThemeMode.SYSTEM;
+        try {
+            return ThemeMode.valueOf(value);
+        } catch (IllegalArgumentException e) {
+            return ThemeMode.SYSTEM;
+        }
     }
 
     // ===== ShuffleMode =====
