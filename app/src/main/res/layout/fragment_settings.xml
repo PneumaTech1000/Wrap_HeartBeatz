@@ -65,7 +65,7 @@
                         android:layout_width="64dp"
                         android:layout_height="64dp"
                         android:scaleType="centerCrop"
-                        android:src="@drawable/ic_launcher_foreground"
+                        android:src="@mipmap/ic_launcher_foreground"
                         app:shapeAppearanceOverlay="@style/ShapeAppearance.Material3.Corner.Full" />
 
                     <LinearLayout
@@ -89,7 +89,7 @@
                             android:id="@+id/txt_profile_sub"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="Local playback • Sign in for Party"
+                            android:text="Sign in for Party"
                             android:textAppearance="?attr/textAppearanceBodyMedium"
                             android:textColor="?attr/colorOnSurfaceVariant" />
 
@@ -97,7 +97,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="DSPark Hardware Unlocked"
+                            android:text="DSPark Unlocked"
                             android:textAppearance="?attr/textAppearanceLabelSmall"
                             android:textColor="?attr/colorPrimary" />
                     </LinearLayout>
@@ -281,7 +281,7 @@
                         android:id="@+id/switch_auto_pause"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:checked="true"
+                        android:checked="false"
                         android:padding="16dp"
                         android:text="Auto-Pause on Disconnect"
                         android:textAppearance="?attr/textAppearanceTitleMedium" />
@@ -308,7 +308,7 @@
                         android:id="@+id/switch_lock_screen"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:checked="true"
+                        android:checked="false"
                         android:padding="16dp"
                         android:text="Lock Screen Art &amp; Visualizer"
                         android:textAppearance="?attr/textAppearanceTitleMedium" />
@@ -322,6 +322,7 @@
                         android:id="@+id/switch_keep_screen_on"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:checked="false"
                         android:padding="16dp"
                         android:text="Keep Screen On While Playing"
                         android:textAppearance="?attr/textAppearanceTitleMedium" />
