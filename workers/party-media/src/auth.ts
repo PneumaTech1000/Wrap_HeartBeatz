@@ -54,3 +54,24 @@ export class HttpError extends Error {
     super(code);
   }
 }
+
+
+/**
+ * Server-to-server purge: shared secret from Cloud Functions.
+ * Client owner deletes still use Firebase ID tokens via {@link requireFirebaseUser}.
+ */
+export function tryPurgeSecret(
+  request: Request,
+  env: Env
+): { partyIdHint: string } | null {
+  const secret = env.PARTY_MEDIA_PURGE_SECRET;
+  if (!secret) return null;
+  const auth = request.headers.get("Authorization") || "";
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const headerFlag = request.headers.get("X-HeartBeatz-Purge") === "1";
+  if (!headerFlag || !bearer || bearer !== secret) {
+    return null;
+  }
+  const partyIdHint = (request.headers.get("X-Party-Id") || "").trim();
+  return { partyIdHint };
+}

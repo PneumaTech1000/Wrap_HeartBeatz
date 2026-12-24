@@ -1,5 +1,5 @@
 import type { Env } from "./env";
-import { HttpError, requireFirebaseUser } from "./auth";
+import { HttpError, requireFirebaseUser, tryPurgeSecret } from "./auth";
 import { assertPartyMember, assertPartyOwner } from "./rtdb";
 import {
   listAndDeletePrefix,
@@ -52,8 +52,14 @@ export default {
       // Fail closed: media routes require R2 credentials.
       requireR2Configured(env);
 
-      const user = await requireFirebaseUser(request, env);
       const body = await readJson(request);
+
+      // Server-to-server purge may use shared secret (Functions closeParty).
+      if (path === "/v1/party-media/delete-party") {
+        return cors(await handleDeleteParty(env, request, body));
+      }
+
+      const user = await requireFirebaseUser(request, env);
 
       if (path === "/v1/party-media/upload-grant") {
         return cors(await handleUploadGrant(env, user, body));
@@ -63,9 +69,6 @@ export default {
       }
       if (path === "/v1/party-media/delete-url") {
         return cors(await handleDeleteUrl(env, user, body));
-      }
-      if (path === "/v1/party-media/delete-party") {
-        return cors(await handleDeleteParty(env, user, body));
       }
 
       throw new HttpError(404, "not_found");
@@ -173,13 +176,22 @@ async function handleDeleteUrl(
  */
 async function handleDeleteParty(
   env: Env,
-  user: { uid: string; token: string },
+  request: Request,
   body: Record<string, unknown>
 ): Promise<Response> {
   const partyId = str(body.partyId);
   if (!partyId) throw new HttpError(400, "partyId_required");
-  // Owner JWT (app or Functions custom token with same uid) required.
-  await assertPartyOwner(env, partyId, user.uid, user.token);
+
+  const purge = tryPurgeSecret(request, env);
+  if (purge) {
+    // Shared-secret path (Cloud Functions). Optional header hint must match body.
+    if (purge.partyIdHint && purge.partyIdHint !== partyId) {
+      throw new HttpError(400, "party_id_mismatch");
+    }
+  } else {
+    const user = await requireFirebaseUser(request, env);
+    await assertPartyOwner(env, partyId, user.uid, user.token);
+  }
 
   const prefix = `parties/${partyId}/`;
   try {

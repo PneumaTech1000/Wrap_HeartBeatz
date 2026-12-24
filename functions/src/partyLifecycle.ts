@@ -81,21 +81,37 @@ export async function createParty(
   const now = Date.now();
   const displayName = await loadDisplayName(uid);
 
-  const partyRecord: Record<string, unknown> = {
+  // Single non-overlapping multi-path update: complete party tree under one parent
+  // path, plus separate discovery/secrets roots (RTDB forbids parent+child overlaps).
+  const partyTree: Record<string, unknown> = {
     schemaVersion: SCHEMA_VERSION,
-    lifecycle: "active" satisfies Lifecycle,
+    lifecycle: "active" as Lifecycle,
     partyId,
     partyName,
     ownerId: uid,
     timestamp: now,
     passwordProtected,
-  };
-
-  const memberRecord = {
-    uid,
-    displayName,
-    role: "owner",
-    joinedAt: now,
+    members: {
+      [uid]: {
+        uid,
+        displayName,
+        role: "owner",
+        joinedAt: now,
+      },
+    },
+    authenticatedUsers: {
+      [uid]: true,
+    },
+    sync: {
+      updatedAt: now,
+      isPlaying: false,
+      positionMs: 0,
+      durationMs: 0,
+    },
+    venue: {
+      mode: "cloud_url",
+      updatedAt: now,
+    },
   };
 
   const discovery = {
@@ -108,19 +124,7 @@ export async function createParty(
   };
 
   const updates: Record<string, unknown> = {
-    [`parties/${partyId}`]: partyRecord,
-    [`parties/${partyId}/members/${uid}`]: memberRecord,
-    [`parties/${partyId}/authenticatedUsers/${uid}`]: true,
-    [`parties/${partyId}/sync`]: {
-      updatedAt: now,
-      isPlaying: false,
-      positionMs: 0,
-      durationMs: 0,
-    },
-    [`parties/${partyId}/venue`]: {
-      mode: "cloud_url",
-      updatedAt: now,
-    },
+    [`parties/${partyId}`]: partyTree,
     [`party_discovery/${partyId}`]: discovery,
   };
 
@@ -326,9 +330,10 @@ export async function closeParty(
   const party = await readParty(partyId);
 
   if (!party) {
-    // Idempotent: already gone
-    await db().ref(`party_cleanup_queue/${partyId}`).remove();
-    return { partyId, lifecycle: "closed", cleanupPending: false };
+    // Idempotent for RTDB party node. Do NOT clear cleanup queue — media may still be pending.
+    const q = await db().ref(`party_cleanup_queue/${partyId}`).get();
+    const pending = q.exists();
+    return { partyId, lifecycle: "closed", cleanupPending: pending };
   }
 
   if (String(party.ownerId) !== uid) {
@@ -342,10 +347,9 @@ export async function closeParty(
 
   const now = Date.now();
 
-  // Step: mark closing (blocks joins)
+  // Step: mark closing (blocks joins) while ownership metadata still exists
   await db().ref(`parties/${partyId}/lifecycle`).set("closing");
 
-  // Record cleanup job while ownership metadata still exists
   await db().ref(`party_cleanup_queue/${partyId}`).set({
     partyId,
     ownerId: uid,
@@ -355,44 +359,64 @@ export async function closeParty(
     attempts: 0,
   });
 
-  // Best-effort media purge hook (Worker). Failure leaves queue for retry.
-  let cleanupPending = true;
-  try {
-    const purgeUrl = process.env.PARTY_MEDIA_PURGE_URL;
-    if (purgeUrl) {
-      const token = await admin.auth().createCustomToken(uid, { partyPurge: partyId });
+  // Server-to-server purge: shared secret (not Firebase custom token).
+  // Custom tokens are not ID tokens and Worker JWT verification would reject them.
+  let mediaPurged = false;
+  const purgeUrl = process.env.PARTY_MEDIA_PURGE_URL;
+  const purgeSecret = process.env.PARTY_MEDIA_PURGE_SECRET;
+  if (purgeUrl && purgeSecret) {
+    try {
       const res = await fetch(purgeUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${purgeSecret}`,
+          "X-HeartBeatz-Purge": "1",
+          "X-Party-Id": partyId,
         },
-        body: JSON.stringify({ partyId }),
+        body: JSON.stringify({ partyId, ownerId: uid }),
       });
       if (res.ok) {
+        mediaPurged = true;
         await db().ref(`party_cleanup_queue/${partyId}`).update({
           status: "media_purged",
           updatedAt: Date.now(),
         });
-        cleanupPending = false;
       } else {
+        const bodyText = await res.text().catch(() => "");
         await db().ref(`party_cleanup_queue/${partyId}`).update({
           status: "media_purge_failed",
-          lastError: `HTTP ${res.status}`,
+          lastError: `HTTP ${res.status} ${bodyText}`.slice(0, 500),
           updatedAt: Date.now(),
           attempts: 1,
         });
       }
+    } catch (e) {
+      await db().ref(`party_cleanup_queue/${partyId}`).update({
+        status: "media_purge_failed",
+        lastError: e instanceof Error ? e.message : "purge_error",
+        updatedAt: Date.now(),
+        attempts: 1,
+      });
     }
-  } catch (e) {
+  } else if (purgeUrl && !purgeSecret) {
     await db().ref(`party_cleanup_queue/${partyId}`).update({
       status: "media_purge_failed",
-      lastError: e instanceof Error ? e.message : "purge_error",
+      lastError: "PARTY_MEDIA_PURGE_SECRET not configured",
+      updatedAt: Date.now(),
+      attempts: 1,
+    });
+  } else {
+    // No Worker configured — treat media as N/A and continue RTDB strip
+    mediaPurged = true;
+    await db().ref(`party_cleanup_queue/${partyId}`).update({
+      status: "media_purge_skipped_no_worker",
       updatedAt: Date.now(),
     });
   }
 
-  // Strip discovery + secrets, then party tree (Admin)
+  // Always strip client-visible RTDB state. Keep cleanup queue if media still pending
+  // so a scheduled retry can purge R2 without requiring the party node.
   const strip: Record<string, null> = {
     [`party_discovery/${partyId}`]: null,
     [`party_secrets/${partyId}`]: null,
@@ -401,11 +425,11 @@ export async function closeParty(
   };
   await db().ref().update(strip);
 
-  if (!cleanupPending) {
+  if (mediaPurged) {
     await db().ref(`party_cleanup_queue/${partyId}`).remove();
   } else {
     await db().ref(`party_cleanup_queue/${partyId}`).update({
-      status: "party_removed_cleanup_pending",
+      status: "party_removed_media_pending",
       updatedAt: Date.now(),
     });
   }
@@ -413,6 +437,73 @@ export async function closeParty(
   return {
     partyId,
     lifecycle: "closed",
-    cleanupPending,
+    cleanupPending: !mediaPurged,
   };
+}
+
+/**
+ * Idempotent media purge retry for queue entries left after closeParty.
+ * Call from a scheduled Function or manual ops tool (Admin SDK).
+ */
+export async function retryPendingMediaPurges(): Promise<{ processed: number; remaining: number }> {
+  const snap = await db().ref("party_cleanup_queue").get();
+  if (!snap.exists()) {
+    return { processed: 0, remaining: 0 };
+  }
+  const purgeUrl = process.env.PARTY_MEDIA_PURGE_URL;
+  const purgeSecret = process.env.PARTY_MEDIA_PURGE_SECRET;
+  if (!purgeUrl || !purgeSecret) {
+    throw new HttpsError(
+      "failed-precondition",
+      "PARTY_MEDIA_PURGE_URL and PARTY_MEDIA_PURGE_SECRET required for retry"
+    );
+  }
+
+  let processed = 0;
+  let remaining = 0;
+  const entries = snap.val() as Record<string, { status?: string; attempts?: number; ownerId?: string }>;
+  for (const [partyId, entry] of Object.entries(entries || {})) {
+    const status = String(entry?.status ?? "");
+    if (
+      status !== "media_purge_failed" &&
+      status !== "party_removed_media_pending" &&
+      status !== "pending"
+    ) {
+      continue;
+    }
+    const attempts = Number(entry?.attempts ?? 0);
+    try {
+      const res = await fetch(purgeUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${purgeSecret}`,
+          "X-HeartBeatz-Purge": "1",
+          "X-Party-Id": partyId,
+        },
+        body: JSON.stringify({ partyId, ownerId: entry?.ownerId ?? "" }),
+      });
+      if (res.ok) {
+        await db().ref(`party_cleanup_queue/${partyId}`).remove();
+        processed++;
+      } else {
+        remaining++;
+        await db().ref(`party_cleanup_queue/${partyId}`).update({
+          status: "media_purge_failed",
+          lastError: `HTTP ${res.status}`,
+          attempts: attempts + 1,
+          updatedAt: Date.now(),
+        });
+      }
+    } catch (e) {
+      remaining++;
+      await db().ref(`party_cleanup_queue/${partyId}`).update({
+        status: "media_purge_failed",
+        lastError: e instanceof Error ? e.message : "purge_error",
+        attempts: attempts + 1,
+        updatedAt: Date.now(),
+      });
+    }
+  }
+  return { processed, remaining };
 }
