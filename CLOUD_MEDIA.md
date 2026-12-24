@@ -12,7 +12,8 @@ No WebRTC audio, TURN, or SFU for party listening.
 |-----|--------|--------|
 | Testing | `SupabasePartyMediaStore` | `PartyMediaConfig` Supabase fields |
 | Production | `R2PartyMediaStore` | `PartyMediaConfig` R2 fields |
-| Offline UI | `NoOpPartyMediaStore` | `backend = NOOP` |
+| Debug only | `NoOpPartyMediaStore` | `backend = NOOP` or empty URL in **debug** |
+| Release | **fail closed** | Missing `PRESIGN_API_BASE_URL` throws at startup |
 
 Switch with:
 

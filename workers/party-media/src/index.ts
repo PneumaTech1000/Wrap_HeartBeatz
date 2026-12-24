@@ -6,8 +6,23 @@ import {
   presignDelete,
   presignGet,
   presignPut,
+  requireR2Configured,
   sanitizeObjectKey,
 } from "./presign";
+
+/** Allowed upload MIME types (strict). */
+const ALLOWED_MIME = new Set([
+  "audio/mpeg",
+  "audio/mp4",
+  "audio/aac",
+  "audio/ogg",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/flac",
+]);
+
+/** Max declared content length for upload grants (100 MiB). */
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -20,12 +35,22 @@ export default {
       const path = url.pathname.replace(/\/+$/, "") || "/";
 
       if (request.method === "GET" && path === "/health") {
-        return cors(json({ ok: true, service: "heartbeatz-party-media" }));
+        const r2Ok = isR2EnvPresent(env);
+        return cors(
+          json({
+            ok: true,
+            service: "heartbeatz-party-media",
+            r2Configured: r2Ok,
+          })
+        );
       }
 
       if (request.method !== "POST") {
         throw new HttpError(405, "method_not_allowed");
       }
+
+      // Fail closed: media routes require R2 credentials.
+      requireR2Configured(env);
 
       const user = await requireFirebaseUser(request, env);
       const body = await readJson(request);
@@ -47,10 +72,7 @@ export default {
     } catch (e) {
       if (e instanceof HttpError) {
         return cors(
-          json(
-            { error: e.code, message: e.detail || e.code },
-            e.status
-          )
+          json({ error: e.code, message: e.detail || e.code }, e.status)
         );
       }
       console.error("unhandled", e);
@@ -58,6 +80,15 @@ export default {
     }
   },
 };
+
+function isR2EnvPresent(env: Env): boolean {
+  return Boolean(
+    env.R2_ENDPOINT &&
+      env.R2_BUCKET &&
+      env.R2_ACCESS_KEY_ID &&
+      env.R2_SECRET_ACCESS_KEY
+  );
+}
 
 async function handleUploadGrant(
   env: Env,
@@ -67,23 +98,40 @@ async function handleUploadGrant(
   const partyId = str(body.partyId);
   const trackId = str(body.trackId);
   const objectKeyHint = str(body.objectKeyHint) || `tracks/${trackId}.mp3`;
-  const mimeType = str(body.mimeType) || "audio/mpeg";
+  const mimeType = (str(body.mimeType) || "audio/mpeg").toLowerCase();
+  const contentLength = num(body.contentLength);
+
   if (!partyId || !trackId) {
     throw new HttpError(400, "partyId_and_trackId_required");
   }
+  if (!ALLOWED_MIME.has(mimeType)) {
+    throw new HttpError(415, "mime_not_allowed", mimeType);
+  }
+  if (contentLength != null) {
+    if (contentLength <= 0 || contentLength > MAX_UPLOAD_BYTES) {
+      throw new HttpError(413, "content_length_out_of_range");
+    }
+  }
+
   await assertPartyOwner(env, partyId, user.uid, user.token);
 
   const objectKey = sanitizeObjectKey(objectKeyHint, partyId);
+  if (!objectKey.startsWith(`parties/${partyId}/`)) {
+    throw new HttpError(400, "object_key_not_party_scoped");
+  }
+
   const put = await presignPut(env, objectKey, mimeType);
   const get = await presignGet(env, objectKey);
   const del = await presignDelete(env, objectKey);
 
   return json({
     objectKey,
+    storageKey: objectKey,
     uploadUrl: put.url,
     playableUrl: get.url,
     deleteUrl: del.url,
     expiresAtEpochMs: put.expiresAtEpochMs,
+    maxBytes: MAX_UPLOAD_BYTES,
   });
 }
 
@@ -98,7 +146,11 @@ async function handlePlayableUrl(
   if (!partyId) throw new HttpError(400, "invalid_object_key");
   await assertPartyMember(env, partyId, user.uid, user.token);
   const get = await presignGet(env, objectKey);
-  return json({ playableUrl: get.url, expiresAtEpochMs: get.expiresAtEpochMs });
+  return json({
+    playableUrl: get.url,
+    expiresAtEpochMs: get.expiresAtEpochMs,
+    objectKey,
+  });
 }
 
 async function handleDeleteUrl(
@@ -115,6 +167,10 @@ async function handleDeleteUrl(
   return json({ deleteUrl: del.url, expiresAtEpochMs: del.expiresAtEpochMs });
 }
 
+/**
+ * Purge all objects under parties/{partyId}/.
+ * Incomplete listing/deletion surfaces as HTTP 502 so closeParty can retry.
+ */
 async function handleDeleteParty(
   env: Env,
   user: { uid: string; token: string },
@@ -122,10 +178,22 @@ async function handleDeleteParty(
 ): Promise<Response> {
   const partyId = str(body.partyId);
   if (!partyId) throw new HttpError(400, "partyId_required");
+  // Owner JWT (app or Functions custom token with same uid) required.
   await assertPartyOwner(env, partyId, user.uid, user.token);
+
   const prefix = `parties/${partyId}/`;
-  const deletedCount = await listAndDeletePrefix(env, prefix);
-  return json({ deletedCount });
+  try {
+    const deletedCount = await listAndDeletePrefix(env, prefix);
+    return json({ deletedCount, partyId, complete: true });
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    console.error("delete-party incomplete", e);
+    throw new HttpError(
+      502,
+      "party_delete_incomplete",
+      e instanceof Error ? e.message : "purge_failed"
+    );
+  }
 }
 
 function partyIdFromKey(objectKey: string): string | null {
@@ -137,39 +205,41 @@ function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
-async function readJson(request: Request): Promise<Record<string, unknown>> {
-  try {
-    const data = await request.json();
-    if (data && typeof data === "object" && !Array.isArray(data)) {
-      return data as Record<string, unknown>;
-    }
-    return {};
-  } catch {
-    throw new HttpError(400, "invalid_json");
+function num(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
   }
+  return null;
 }
 
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  try {
+    const v = await request.json();
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      return v as Record<string, unknown>;
+    }
+  } catch {
+    /* empty body */
+  }
+  return {};
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-    },
+    headers: { "Content-Type": "application/json; charset=utf-8" },
   });
 }
 
-function cors(response: Response): Response {
-  const headers = new Headers(response.headers);
+function cors(res: Response): Response {
+  const headers = new Headers(res.headers);
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   headers.set(
     "Access-Control-Allow-Headers",
-    "Authorization, Content-Type, Accept"
+    "Authorization, Content-Type"
   );
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+  return new Response(res.body, { status: res.status, headers });
 }

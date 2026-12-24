@@ -2,6 +2,18 @@ import { AwsClient } from "aws4fetch";
 import type { Env } from "./env";
 import { HttpError } from "./auth";
 
+export function requireR2Configured(env: Env): void {
+  if (
+    !env.R2_ENDPOINT ||
+    !env.R2_BUCKET ||
+    !env.R2_ACCESS_KEY_ID ||
+    !env.R2_SECRET_ACCESS_KEY
+  ) {
+    throw new HttpError(503, "r2_not_configured");
+  }
+}
+
+
 function aws(env: Env): AwsClient {
   if (!env.R2_ACCESS_KEY_ID || !env.R2_SECRET_ACCESS_KEY) {
     throw new HttpError(500, "r2_credentials_missing");
@@ -114,46 +126,68 @@ export async function listAndDeletePrefix(
   env: Env,
   prefix: string
 ): Promise<number> {
+  requireR2Configured(env);
   const client = aws(env);
-  const endpoint = env.R2_ENDPOINT.replace(/\/$/, "");
-  const bucket = env.R2_BUCKET;
+  let continuation: string | undefined;
   let deleted = 0;
-  let continuation: string | null = null;
+  let pages = 0;
+  const maxPages = 500;
 
-  for (let page = 0; page < 50; page++) {
-    let listUrl =
-      `${endpoint}/${bucket}` +
-      `?list-type=2&prefix=${encodeURIComponent(prefix)}`;
-    if (continuation) {
-      listUrl += `&continuation-token=${encodeURIComponent(continuation)}`;
+  for (;;) {
+    pages++;
+    if (pages > maxPages) {
+      throw new HttpError(
+        502,
+        "party_delete_incomplete",
+        `exceeded max pages while listing prefix=${prefix}`
+      );
     }
+    const params = new URLSearchParams({
+      "list-type": "2",
+      prefix,
+      "max-keys": "1000",
+    });
+    if (continuation) {
+      params.set("continuation-token", continuation);
+    }
+    const listUrl = `${env.R2_ENDPOINT.replace(/\/$/, "")}/${env.R2_BUCKET}?${params}`;
     const listRes = await client.fetch(listUrl, { method: "GET" });
     if (!listRes.ok) {
-      throw new HttpError(502, "r2_list_failed", `status=${listRes.status}`);
+      throw new HttpError(
+        502,
+        "party_delete_incomplete",
+        `list status=${listRes.status}`
+      );
     }
     const xml = await listRes.text();
     const keys = [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) =>
       decodeXml(m[1])
     );
     for (const key of keys) {
-      await deleteObject(env, key);
-      deleted++;
+      try {
+        await deleteObject(env, key);
+        deleted++;
+      } catch (e) {
+        throw new HttpError(
+          502,
+          "party_delete_incomplete",
+          `failed deleting key=${key}: ${e instanceof Error ? e.message : "error"}`
+        );
+      }
     }
     const next = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/);
     const truncated = /<IsTruncated>true<\/IsTruncated>/i.test(xml);
-    if (!truncated || !next) break;
+    if (!truncated) break;
+    if (!next) {
+      throw new HttpError(
+        502,
+        "party_delete_incomplete",
+        "truncated list without continuation token"
+      );
+    }
     continuation = decodeXml(next[1]);
   }
   return deleted;
-}
-
-function decodeXml(s: string): string {
-  return s
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
 }
 
 export function sanitizeObjectKey(hint: string, partyId: string): string {

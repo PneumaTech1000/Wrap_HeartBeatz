@@ -72,13 +72,12 @@ public final class AppContainer {
         this.partyMediaConfig = PartyMediaConfig.fromBuildConfig(
                 com.giga.tech1000.heartbeatz.BuildConfig.PRESIGN_API_BASE_URL,
                 /* allowNoopWhenEmpty */ com.giga.tech1000.heartbeatz.BuildConfig.DEBUG);
-        if (!partyMediaConfig.isConfigured()
-                || partyMediaConfig.backend == PartyMediaConfig.Backend.NOOP) {
-            android.util.Log.w("AppContainer",
-                    "Party media: set PRESIGN_API_BASE_URL in local.properties "
-                            + "(Worker URL). backend=" + partyMediaConfig.backend);
-        }
+        // PartyMediaStoreProvider fails closed in release if presign URL is missing.
         this.partyMediaStore = PartyMediaStoreProvider.create(partyMediaConfig);
+        if (partyMediaConfig.backend == PartyMediaConfig.Backend.NOOP) {
+            android.util.Log.w("AppContainer",
+                    "Party media: NoOp (debug). Set PRESIGN_API_BASE_URL for real R2 uploads.");
+        }
         this.partyTrackUploader = new PartyTrackUploader(partyMediaStore);
         this.partyMediaLifecycle = new PartyMediaLifecycle(partyMediaStore);
         this.partyPlaybackSyncRepository = new PartyPlaybackSyncRepository();
