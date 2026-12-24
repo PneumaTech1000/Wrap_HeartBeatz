@@ -1,6 +1,6 @@
 # HeartBeatz — Production Remediation Plan
 
-**Status:** Phase 0 contracts COMPLETE · Phase 1 DSP COMPLETE · Phase 2 Functions package COMPLETE (deploy pending)  
+**Status:** Phases 0–6 code complete on main · Ops: staging deploy Functions/Worker/rules still required  
 **Baseline main:** `99fdd2b`  
 **Principle:** Security-boundary migration across Android, RTDB, Cloud Functions, and media Worker — not rules-only.
 

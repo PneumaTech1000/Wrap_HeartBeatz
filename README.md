@@ -35,6 +35,25 @@ MediaPlayerService (Media3 MediaLibraryService)
 - **Single playback state for UI:** `UIThread.getPlaybackStateRepository()`
 - **All EQ / effects:** native `SoundEngine` only (no Android `audiofx`)
 
+
+## Build requirements
+
+| Item | Version |
+|------|---------|
+| JDK | **21** |
+| Android `compileSdk` | **36** |
+| Android `targetSdk` | **37** |
+| Android `minSdk` | **26** |
+| Node (Functions / Worker) | **20** |
+
+```bash
+./gradlew :app:assembleDebug
+cd functions && npm install && npm run build
+cd workers/party-media && npm install && npm run typecheck
+```
+
+CI runs on every push/PR to `main` (Android tests, Sound_Engine assemble, Functions + Worker typecheck, Firebase rules emulator smoke). Rules checks **fail** if the emulator cannot start — they are not silently skipped.
+
 ## Modules
 
 | Module | Role |
