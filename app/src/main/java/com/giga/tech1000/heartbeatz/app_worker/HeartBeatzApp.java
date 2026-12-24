@@ -35,9 +35,10 @@ public class HeartBeatzApp extends Application {
 
         settingRepository = new SettingRepository(this);
         // Room load is async; prefs already seeded the cache. Await briefly then apply theme.
-        settingRepository.awaitReady(1500);
+        // Theme from prefs mirror immediately — do not block main on Room.
         cachedSettings = settingRepository.requireCached();
         applyTheme(settingRepository.getThemeMode());
+        // Background Room merge continues on settings-io; optional short wait is unnecessary.
 
         appContainer = new AppContainer(this);
     }

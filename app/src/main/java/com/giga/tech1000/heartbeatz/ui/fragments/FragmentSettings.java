@@ -119,18 +119,18 @@ public class FragmentSettings extends Fragment {
 
     private void bindAudio(View view) {
         view.findViewById(R.id.row_open_equalizer).setOnClickListener(v -> {
-            close();
-            // Open EQ from Home after closing settings
             try {
-                var ui = HeartBeatzApp.container(requireContext()).requireUiThread();
+                var container = HeartBeatzApp.container(requireContext());
+                var ui = container.requireUiThread();
                 if (ui.getNavigationPanel() != null) {
                     ui.getNavigationPanel().selectTab(R.id.nav_home);
                 }
-                // Equalizer is opened via FragmentHome chrome when available
-                Toast.makeText(requireContext(), "Open Equalizer from library toolbar", Toast.LENGTH_SHORT).show();
+                container.playerChrome().requestOpenEqualizer();
             } catch (Exception e) {
                 Toast.makeText(requireContext(), "Equalizer unavailable", Toast.LENGTH_SHORT).show();
+                return;
             }
+            close();
         });
 
         MaterialSwitch gapless = view.findViewById(R.id.switch_gapless);

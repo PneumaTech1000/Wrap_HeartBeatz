@@ -26,3 +26,10 @@ IO and DSP must **not** be moved to main.
 ## Debug tip
 
 Filter logcat for `DomainThreads` and `PlaybackStateManager` when diagnosing thread issues.
+
+
+## Media3 transport (`DomainThreads.runTransport`)
+
+Normal transport commands (play, pause, seek, queue mutations) run on the main
+looper in **FIFO** order via `runOnMain`. Do not use `runOnMainAtFront` for ordinary
+commands — that starves earlier work and reorders state updates.

@@ -58,7 +58,10 @@ public final class SettingRepository {
             return t;
         });
 
-        // Seed cache immediately from prefs so theme can apply on cold start
+        // Phase 5: deterministic bootstrap order —
+        // 1) Seed cache from SharedPreferences (sync, main-safe for theme).
+        // 2) Room load + merge on settings-io thread.
+        // 3) Only then attach Flow observation (never overwrite prefs before merge).
         cached = entityFromPrefs();
 
         executor.execute(() -> {
@@ -68,36 +71,42 @@ public final class SettingRepository {
                     entity = entityFromPrefs();
                     dao.save(entity);
                 } else {
-                    // Prefs win for keys the user just saved if Room lags; otherwise Room is truth
                     mergePrefsInto(entity);
                     writePrefs(entity);
+                    dao.save(entity);
                 }
                 cached = entity;
             } catch (Exception e) {
                 Log.e(TAG, "bootstrap failed", e);
-                if (cached == null) cached = new SettingEntity();
+                if (cached == null) {
+                    cached = new SettingEntity();
+                }
             } finally {
                 ready.countDown();
             }
-        });
 
-        try {
-            SettingFlowBridge.INSTANCE.collect(
-                    dao.observe(),
-                    entity -> {
-                        if (entity != null) {
-                            cached = entity;
-                            writePrefs(entity);
+            // Observe only after bootstrap so early Room emissions cannot clobber prefs.
+            try {
+                SettingFlowBridge.INSTANCE.collect(
+                        dao.observe(),
+                        entity -> {
+                            if (entity != null) {
+                                cached = entity;
+                                writePrefs(entity);
+                            }
+                            return kotlin.Unit.INSTANCE;
                         }
-                        return kotlin.Unit.INSTANCE;
-                    }
-            );
-        } catch (Exception e) {
-            Log.w(TAG, "observe bridge failed", e);
-        }
+                );
+            } catch (Exception e) {
+                Log.w(TAG, "observe bridge failed", e);
+            }
+        });
     }
 
-    /** Wait for Room bootstrap (call from Application with a short timeout). */
+    /**
+     * Optional wait for Room bootstrap. Prefer applying theme via {@link #getThemeMode()}
+     * from prefs without blocking Application.onCreate for long periods.
+     */
     public void awaitReady(long timeoutMs) {
         try {
             ready.await(Math.max(50L, timeoutMs), TimeUnit.MILLISECONDS);

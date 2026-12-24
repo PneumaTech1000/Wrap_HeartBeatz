@@ -88,11 +88,12 @@ public final class DomainThreads {
     }
 
     /**
-     * Media3 transport boundary: always execute on main.
-     * Prefer this over raw callback invocation from background workers.
+     * Media3 transport boundary: always execute on main in FIFO order.
+     * Normal play/pause/seek/queue commands must not jump the queue via
+     * {@link #runOnMainAtFront}; reserve at-front for true latency emergencies only.
      */
     public static void runTransport(@NonNull Runnable action) {
-        runOnMainAtFront(action);
+        runOnMain(action);
     }
 
     /**

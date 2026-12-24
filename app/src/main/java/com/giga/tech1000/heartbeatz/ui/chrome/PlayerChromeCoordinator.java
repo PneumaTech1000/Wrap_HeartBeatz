@@ -8,10 +8,12 @@ import android.view.ViewGroup;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.OptIn;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
+import androidx.media3.common.util.UnstableApi;
 
 import com.giga.tech1000.heartbeatz.R;
 import com.giga.tech1000.heartbeatz.views.panels.RootMediaPlayerPanel;
@@ -25,6 +27,7 @@ import com.realgear.multislidinguppanel.MultiSlidingUpPanelLayout;
  * keeps mini + nav elevated. This coordinator only publishes padding so content
  * is not obscured, and never creates a second player.
  */
+@OptIn(markerClass = UnstableApi.class)
 public final class PlayerChromeCoordinator {
 
     private static final String TAG = "PlayerChrome";
@@ -33,6 +36,10 @@ public final class PlayerChromeCoordinator {
     private final MutableLiveData<PlayerChromeInsets> insets =
             new MutableLiveData<>(PlayerChromeInsets.empty());
 
+    /** One-shot request from Settings (or other screens) to open EQ on Home. */
+    private final MutableLiveData<Boolean> openEqualizerRequest =
+            new MutableLiveData<>(Boolean.FALSE);
+
     private int cachedSystemNavPx;
     private int cachedMiniPx;
     private int cachedNavPx;
@@ -40,6 +47,22 @@ public final class PlayerChromeCoordinator {
     @NonNull
     public LiveData<PlayerChromeInsets> getInsets() {
         return insets;
+    }
+
+    @NonNull
+    public LiveData<Boolean> getOpenEqualizerRequest() {
+        return openEqualizerRequest;
+    }
+
+    /** Settings / deep-link: Home observes and opens the equalizer panel. */
+    @MainThread
+    public void requestOpenEqualizer() {
+        openEqualizerRequest.setValue(Boolean.TRUE);
+    }
+
+    @MainThread
+    public void consumeOpenEqualizerRequest() {
+        openEqualizerRequest.setValue(Boolean.FALSE);
     }
 
     @NonNull
