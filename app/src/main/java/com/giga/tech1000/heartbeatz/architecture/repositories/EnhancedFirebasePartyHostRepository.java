@@ -32,6 +32,7 @@ import com.google.firebase.database.ValueEventListener;
 import com.giga.tech1000.party_mode.model.PartyHost;
 import com.giga.tech1000.heartbeatz.architecture.party.PartyPresenceStore;
 import com.giga.tech1000.heartbeatz.architecture.party.PartyFirebasePaths;
+import com.giga.tech1000.heartbeatz.architecture.party.backend.PartyCloudFunctions;
 
 import java.net.Inet4Address;
 import java.net.Inet6Address;
@@ -72,6 +73,7 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
 
     // Collaborators
     private final PartyNetworkMonitor networkMonitor;
+    private final PartyCloudFunctions cloudFunctions = new PartyCloudFunctions();
     private final PartyDiscoveryController discovery;
     private final PartyMemberRoster memberRoster;
 
@@ -306,107 +308,59 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
             partyErrorLiveData.postValue("No internet connection");
             return;
         }
-
-        // Check if user is authenticated
         if (!isAuthenticated()) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot create party: user not authenticated");
             partyErrorLiveData.postValue("Please sign in to create a party");
             return;
         }
-
-        PartyLog.d("EnhancedFirebasePartyHostRepository", "Creating party: " + partyName);
-
-        // Validate inputs
         if (partyName == null || partyName.trim().isEmpty()) {
             partyErrorLiveData.postValue("Party name cannot be empty");
             return;
         }
-
         if (partyName.length() > 100) {
             partyErrorLiveData.postValue("Party name too long (max 100 characters)");
             return;
         }
 
-        // Generate a new party ID
-        String partyId = databaseReference.push().getKey();
+        final String name = partyName.trim();
+        final boolean passwordProtected = pin != null && !pin.trim().isEmpty();
+        final String pinArg = passwordProtected ? pin.trim() : null;
 
-        if (partyId == null) {
-            PartyLog.e("EnhancedFirebasePartyHostRepository", "Failed to generate party ID");
-            partyErrorLiveData.postValue("Failed to create party");
-            return;
-        }
+        PartyLog.d("EnhancedFirebasePartyHostRepository", "Creating party via Cloud Function: " + name);
 
-        PartyHost host = new PartyHost();
-        host.setPartyId(partyId);
-        host.setPartyName(partyName.trim());
-        host.setPin(pin);
-        host.setOwnerId(getCurrentUserId());
-        host.setIpAddress(getLocalIpAddress());
-        host.setPort(getSecretPort());
-        host.setTimestamp(System.currentTimeMillis());
-        host.setPasswordProtected(!pin.isEmpty());
+        cloudFunctions.createParty(name, passwordProtected, pinArg)
+                .addOnSuccessListener(result -> {
+                    Object raw = result.getData();
+                    if (!(raw instanceof Map)) {
+                        partyErrorLiveData.postValue("Invalid createParty response");
+                        return;
+                    }
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> data = (Map<String, Object>) raw;
+                    Object idObj = data.get("partyId");
+                    if (!(idObj instanceof String) || ((String) idObj).isEmpty()) {
+                        partyErrorLiveData.postValue("Invalid createParty response");
+                        return;
+                    }
+                    String partyId = (String) idObj;
+                    PartyHost host = new PartyHost();
+                    host.setPartyId(partyId);
+                    host.setPartyName(name);
+                    host.setPin(pinArg != null ? pinArg : "");
+                    host.setOwnerId(getCurrentUserId());
+                    host.setIpAddress(getLocalIpAddress());
+                    host.setPort(getSecretPort());
+                    host.setTimestamp(System.currentTimeMillis());
+                    host.setPasswordProtected(passwordProtected);
 
-        // Party document without PIN; PIN lives under /party_secrets (owner-only read).
-        java.util.Map<String, Object> partyMap = new java.util.HashMap<>();
-        partyMap.put("partyId", host.getPartyId());
-        partyMap.put("partyName", host.getPartyName());
-        partyMap.put("ownerId", host.getOwnerId());
-        partyMap.put("ipAddress", host.getIpAddress());
-        partyMap.put("port", host.getPort());
-        partyMap.put("timestamp", host.getTimestamp());
-        partyMap.put("passwordProtected", host.isPasswordProtected());
-
-        java.util.Map<String, Object> multi = new java.util.HashMap<>();
-        multi.put("/parties/" + partyId, partyMap);
-        if (pin != null && !pin.isEmpty()) {
-            java.util.Map<String, Object> secret = new java.util.HashMap<>();
-            secret.put("pin", pin);
-            multi.put("/party_secrets/" + partyId, secret);
-        }
-
-        DatabaseReference partyRef = databaseReference.child(partyId);
-        FirebaseDatabase.getInstance().getReference().updateChildren(multi)
-                .addOnSuccessListener(aVoid -> {
-                    PartyLog.d("EnhancedFirebasePartyHostRepository", "Party created successfully: " + partyId);
                     hostedPartyLiveData.postValue(host);
                     isHosting = true;
                     currentPartyId = partyId;
-
-                    // Update presence
                     updateUserPresence(getCurrentUserId(), true);
-
-                    // Register host in members (display name for roster)
-                    String hostUid = getCurrentUserId();
-                    if (hostUid != null) {
-                        PartyFirebaseSessionModel hostSession = new PartyFirebaseSessionModel();
-                        hostSession.setUserId(hostUid);
-                        hostSession.setDisplayName(resolveDisplayName(hostUid));
-                        hostSession.setJoinedAt(System.currentTimeMillis());
-                        partyRef.child("members").child(hostUid).setValue(hostSession);
-                    }
-
-                    // Public discovery card (no pin / IP / port)
-                    java.util.Map<String, Object> card = new java.util.HashMap<>();
-                    card.put("partyId", partyId);
-                    card.put("partyName", host.getPartyName());
-                    card.put("ownerId", host.getOwnerId());
-                    card.put("timestamp", host.getTimestamp());
-                    card.put("passwordProtected", host.isPasswordProtected());
-                    FirebaseDatabase.getInstance()
-                            .getReference(com.giga.tech1000.heartbeatz.architecture.party.PartyFirebasePaths.PARTY_DISCOVERY)
-                            .child(partyId)
-                            .setValue(card)
-                            .addOnFailureListener(e -> PartyLog.w(
-                                    "EnhancedFirebasePartyHostRepository",
-                                    "party_discovery publish failed: " + e.getMessage()));
-
-                    // Start listening to members for this party
                     startListeningToMembers(partyId);
-                    // Set up listener for the specific party to monitor changes
                     setupPartyListener(partyId);
-
-                    // Clear any previous errors
                     partyErrorLiveData.postValue(null);
+                    PartyLog.d("EnhancedFirebasePartyHostRepository", "Party created successfully: " + partyId);
                 })
                 .addOnFailureListener(e -> {
                     PartyLog.e("EnhancedFirebasePartyHostRepository", "Failed to create party: " + e.getMessage());
@@ -414,67 +368,46 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
                 });
     }
 
+
     @Override
     public void stopHosting() {
-        if (!networkMonitor.isConnected()) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot stop hosting: no network connection");
-            partyErrorLiveData.postValue("No internet connection");
-            return;
-        }
-
         if (!isHosting || currentPartyId == null) {
             PartyLog.w("EnhancedFirebasePartyHostRepository", "Not currently hosting a party");
-            partyErrorLiveData.postValue("Not hosting a party");
             return;
         }
-
-        PartyLog.d("EnhancedFirebasePartyHostRepository", "Stopping hosting for party: " + currentPartyId);
-
         final String closingPartyId = currentPartyId;
-        try {
-            HeartBeatzApp.container(appContext).partyLiveBridge().onPartyClosed(closingPartyId);
-        } catch (Exception e) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Party media purge schedule failed", e);
-        }
+        PartyLog.d("EnhancedFirebasePartyHostRepository", "Closing party via Cloud Function: " + closingPartyId);
 
-        // Stop listening to members
         stopListeningToMembers();
-        // Clean up party listener
         cleanupPartyListener();
 
-        try {
-            FirebaseDatabase.getInstance()
-                    .getReference(com.giga.tech1000.heartbeatz.architecture.party.PartyFirebasePaths.PARTY_DISCOVERY)
-                    .child(closingPartyId)
-                    .removeValue();
-        } catch (Exception e) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "party_discovery remove failed", e);
-        }
-        try {
-            FirebaseDatabase.getInstance().getReference("party_secrets").child(closingPartyId).removeValue();
-        } catch (Exception e) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "party_secrets remove failed", e);
-        }
-
-        DatabaseReference partyRef = databaseReference.child(closingPartyId);
-        partyRef.removeValue()
-                .addOnSuccessListener(aVoid -> {
-                    PartyLog.d("EnhancedFirebasePartyHostRepository", "Party stopped successfully: " + closingPartyId);
+        cloudFunctions.closeParty(closingPartyId)
+                .addOnSuccessListener(result -> {
+                    PartyLog.d("EnhancedFirebasePartyHostRepository", "Party closed: " + closingPartyId);
+                    try {
+                        HeartBeatzApp.container(appContext).partyLiveBridge().onPartyClosed(closingPartyId);
+                    } catch (Exception e) {
+                        PartyLog.w("EnhancedFirebasePartyHostRepository", "Party media purge schedule failed", e);
+                    }
+                    try {
+                        com.giga.tech1000.heartbeatz.architecture.media.PartyMediaLifecycle.onPartyClosed(closingPartyId);
+                    } catch (Exception e) {
+                        PartyLog.w("EnhancedFirebasePartyHostRepository", "PartyMediaLifecycle close failed", e);
+                    }
+                    updateUserPresence(getCurrentUserId(), false);
                     hostedPartyLiveData.postValue(null);
                     connectedHostLiveData.postValue(null);
-                    memberRoster.clearUi();
                     guestAuthenticatedLiveData.postValue(false);
-                    isHosting = false;
                     currentPartyId = null;
-
-                    // Update presence
-                    updateUserPresence(getCurrentUserId(), false);
+                    isHosting = false;
+                    partyErrorLiveData.postValue(null);
                 })
                 .addOnFailureListener(e -> {
-                    PartyLog.e("EnhancedFirebasePartyHostRepository", "Failed to stop party: " + e.getMessage());
-                    partyErrorLiveData.postValue("Failed to stop party: " + e.getMessage());
+                    PartyLog.e("EnhancedFirebasePartyHostRepository", "Failed to close party", e);
+                    partyErrorLiveData.postValue("Failed to close party: " + e.getMessage());
                 });
     }
+
 
     @NonNull
     @Override
@@ -499,99 +432,47 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
     @Override
     public void joinParty(@NonNull PartyHost host, @NonNull String pin) {
         if (!networkMonitor.isConnected()) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot join party: no network connection");
             partyErrorLiveData.postValue("No internet connection");
             return;
         }
-
-        // Check if user is authenticated
         if (!isAuthenticated()) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot join party: user not authenticated");
             partyErrorLiveData.postValue("Please sign in to join a party");
             return;
         }
-
-        PartyLog.d("EnhancedFirebasePartyHostRepository", "Joining party: " + host.getPartyName() + " (ID: " + host.getPartyId() + ")");
-
-        // Validate inputs
-        if (host == null) {
-            partyErrorLiveData.postValue("Invalid party information");
+        if (host == null || host.getPartyId() == null || host.getPartyId().isEmpty()) {
+            partyErrorLiveData.postValue("Invalid party");
             return;
         }
 
-        if (host.getPartyId() == null || host.getPartyId().isEmpty()) {
-            partyErrorLiveData.postValue("Invalid party ID");
-            return;
-        }
+        final String partyId = host.getPartyId();
+        final String pinArg = pin != null ? pin.trim() : "";
+        PartyLog.d("EnhancedFirebasePartyHostRepository", "Joining party via Cloud Function: " + partyId);
 
-        // Client-side PIN check only when discovery still carried a pin (legacy).
-        // Secure path: discovery has no pin; RTDB rules validate joinPin on members write.
-        if (host.getPin() != null && !host.getPin().isEmpty() && !host.validatePin(pin)) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Invalid PIN for party: " + host.getPartyName());
-            guestAuthenticatedLiveData.postValue(false);
-            partyErrorLiveData.postValue("Invalid PIN");
-            return;
-        }
-        if (host.isPasswordProtected() && (pin == null || pin.isEmpty())) {
-            partyErrorLiveData.postValue("PIN required");
-            return;
-        }
-
-        currentPartyId = host.getPartyId();
+        currentPartyId = partyId;
         isHosting = false;
-
-        // Guest connects TO this host — never mark as hosted party (that implies HOSTING)
         connectedHostLiveData.postValue(host);
         hostedPartyLiveData.postValue(null);
-
-        // Mark as attempting to connect
         guestAuthenticatedLiveData.postValue(false);
         partyErrorLiveData.postValue(null);
 
-        // PIN already validated: guest self-registers (no host-side auth gate required)
-        DatabaseReference partyRef = databaseReference.child(currentPartyId);
-        String currentUserId = getCurrentUserId();
-        if (currentUserId == null) {
-            partyErrorLiveData.postValue("Please sign in to join a party");
-            return;
-        }
-
-        if (guestAuthenticatedEventListener != null) {
-            DatabaseReference oldAuth = partyRef.child("authenticatedUsers").child(currentUserId);
-            oldAuth.removeEventListener(guestAuthenticatedEventListener);
-            guestAuthenticatedEventListener = null;
-        }
-
-        PartyFirebaseSessionModel session = createGuestSession(host);
-        // Rules compare joinPin to parties/{id}/pin — required when passwordProtected
-        session.setJoinPin(pin != null ? pin : "");
-
-        // 1) Members first (establishes membership for subsequent reads/writes)
-        partyRef.child("members").child(currentUserId).setValue(session)
-                .addOnSuccessListener(aVoid -> {
+        cloudFunctions.joinParty(partyId, pinArg.isEmpty() ? null : pinArg)
+                .addOnSuccessListener(result -> {
                     PartyLog.d("EnhancedFirebasePartyHostRepository", "Joined party as member: " + host.getPartyName());
-                    // 2) authenticatedUsers after membership exists
-                    partyRef.child("authenticatedUsers").child(currentUserId).setValue(true)
-                            .addOnFailureListener(e -> PartyLog.w(
-                                    "EnhancedFirebasePartyHostRepository",
-                                    "authenticatedUsers write: " + e.getMessage()));
                     guestAuthenticatedLiveData.postValue(true);
-                    connectedHostLiveData.postValue(host);
-                    startListeningToMembers(currentPartyId);
-                    setupPartyListener(currentPartyId);
+                    startListeningToMembers(partyId);
+                    setupPartyListener(partyId);
+                    updateUserPresence(getCurrentUserId(), true);
                     partyErrorLiveData.postValue(null);
                 })
                 .addOnFailureListener(e -> {
                     PartyLog.e("EnhancedFirebasePartyHostRepository", "Failed to join party as member", e);
                     guestAuthenticatedLiveData.postValue(false);
-                    String msg = e.getMessage() != null ? e.getMessage() : "";
-                    if (msg.contains("Permission") || msg.contains("permission")) {
-                        partyErrorLiveData.postValue("Could not join — check PIN or party availability");
-                    } else {
-                        partyErrorLiveData.postValue("Failed to join party: " + msg);
-                    }
+                    connectedHostLiveData.postValue(null);
+                    currentPartyId = null;
+                    partyErrorLiveData.postValue("Failed to join party: " + e.getMessage());
                 });
     }
+
 
     @NonNull
     private String resolveDisplayName(@Nullable String userId) {
@@ -631,70 +512,45 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
 
     @Override
     public void leaveParty() {
-        if (!networkMonitor.isConnected()) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot leave party: no network connection");
-            partyErrorLiveData.postValue("No internet connection");
-            return;
-        }
-
         if (currentPartyId == null) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Not currently connected to a party");
-            partyErrorLiveData.postValue("Not in a party");
+            PartyLog.w("EnhancedFirebasePartyHostRepository", "Not currently in a party");
             return;
         }
-
-        // Prevent host from leaving without transferring host first
         if (isHosting) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Host must transfer host to a guest before leaving the party");
-            partyErrorLiveData.postValue("Transfer host before leaving");
+            partyErrorLiveData.postValue("Host must close the party instead of leaving");
             return;
         }
+        final String leavingId = currentPartyId;
+        final String userId = getCurrentUserId();
+        PartyLog.d("EnhancedFirebasePartyHostRepository", "Leaving party via Cloud Function: " + leavingId);
 
-        PartyLog.d("EnhancedFirebasePartyHostRepository", "Leaving party: " + currentPartyId);
-        String userId = getCurrentUserId();
-
-        if (userId == null) {
-            PartyLog.w("EnhancedFirebasePartyHostRepository", "Cannot leave party: user not authenticated");
-            partyErrorLiveData.postValue("Please sign in");
-            return;
-        }
-
-        // Stop listening to members
         stopListeningToMembers();
-        // Clean up party listener
         cleanupPartyListener();
+        guestAuthenticatedEventListener = null;
 
-        DatabaseReference partyRef = databaseReference.child(currentPartyId);
-
-        if (userId != null) {
-            partyRef.child("members").child(userId).removeValue();
-            partyRef.child("authenticatedUsers").child(userId).removeValue()
-                    .addOnSuccessListener(aVoid -> {
-                        PartyLog.d("EnhancedFirebasePartyHostRepository", "Successfully left party");
+        cloudFunctions.leaveParty(leavingId)
+                .addOnSuccessListener(result -> {
+                    PartyLog.d("EnhancedFirebasePartyHostRepository", "Successfully left party");
+                    if (userId != null) {
                         updateUserPresence(userId, false);
-                    })
-                    .addOnFailureListener(e -> {
-                        PartyLog.e("EnhancedFirebasePartyHostRepository", "Failed to leave party", e);
-                        partyErrorLiveData.postValue("Failed to leave party: " + e.getMessage());
-                    });
-        }
-
-        // Remove authentication listener
-        if (guestAuthenticatedEventListener != null) {
-            DatabaseReference authRef = partyRef.child("authenticatedUsers");
-            if (authRef != null) {
-                authRef.removeEventListener(guestAuthenticatedEventListener);
-            }
-            guestAuthenticatedEventListener = null;
-        }
-
-        // Reset state
-        guestAuthenticatedLiveData.postValue(false);
-        connectedHostLiveData.postValue(null);
-        hostedPartyLiveData.postValue(null);
-        currentPartyId = null;
-        isHosting = false;
+                    }
+                    guestAuthenticatedLiveData.postValue(false);
+                    connectedHostLiveData.postValue(null);
+                    hostedPartyLiveData.postValue(null);
+                    currentPartyId = null;
+                    isHosting = false;
+                    partyErrorLiveData.postValue(null);
+                })
+                .addOnFailureListener(e -> {
+                    PartyLog.e("EnhancedFirebasePartyHostRepository", "Failed to leave party", e);
+                    partyErrorLiveData.postValue("Failed to leave party: " + e.getMessage());
+                    guestAuthenticatedLiveData.postValue(false);
+                    connectedHostLiveData.postValue(null);
+                    currentPartyId = null;
+                    isHosting = false;
+                });
     }
+
 
     // ============ MEMBER & PARTY LISTENERS ============
 

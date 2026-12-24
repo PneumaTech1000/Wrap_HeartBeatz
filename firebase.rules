@@ -5,71 +5,72 @@
 
     "parties": {
       ".indexOn": ["timestamp", "ownerId"],
-
       "$partyId": {
-        ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-
-        ".write": "auth != null && ((!data.exists() && newData.child('ownerId').val() === auth.uid && newData.child('partyId').val() === $partyId) || (!newData.exists() && data.child('ownerId').val() === auth.uid))",
-
-        ".validate": "!newData.exists() || (newData.hasChildren(['partyId', 'partyName', 'ownerId', 'timestamp']) && newData.child('partyId').val() === $partyId && newData.child('partyName').isString() && newData.child('partyName').val().length > 0 && newData.child('partyName').val().length <= 100 && newData.child('ownerId').val() === auth.uid && newData.child('timestamp').isNumber())",
+        ".read": false,
+        ".write": false,
 
         "partyId": {
-          ".validate": "newData.isString() && newData.val() === $partyId"
+          ".read": "auth != null && (data.parent().child('ownerId').val() === auth.uid || data.parent().child('members').child(auth.uid).exists())",
+          ".write": false
         },
         "partyName": {
-          ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid",
-          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
+          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+          ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid && newData.isString() && newData.val().length > 0 && newData.val().length <= 100"
         },
         "ownerId": {
-          ".validate": "newData.isString() && newData.val() === auth.uid"
-        },
-        "pin": {
-          ".read": false,
+          ".read": "auth != null && (data.val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
           ".write": false
         },
         "timestamp": {
-          ".validate": "newData.isNumber()"
+          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+          ".write": false
         },
         "passwordProtected": {
-          ".validate": "!newData.exists() || newData.isBoolean()"
+          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+          ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid && newData.isBoolean()"
         },
-        "ipAddress": {
-          ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid",
-          ".validate": "!newData.exists() || newData.isString()"
+        "schemaVersion": {
+          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+          ".write": false
         },
-        "port": {
-          ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid",
-          ".validate": "!newData.exists() || newData.isNumber()"
+        "lifecycle": {
+          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+          ".write": false
         },
 
         "members": {
-          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-          "$memberId": {
+          "$uid": {
             ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || ($memberId === auth.uid && (data.exists() || root.child('parties').child($partyId).child('passwordProtected').val() !== true || newData.child('joinPin').val() === root.child('party_secrets').child($partyId).child('pin').val())))",
-            ".validate": "!newData.exists() || (newData.hasChild('userId') && newData.child('userId').val() === $memberId)"
+            ".write": false,
+            ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'role', 'joinedAt']) && newData.child('uid').val() === $uid && !newData.hasChild('joinPin') && !newData.hasChild('pin'))"
           }
         },
 
         "authenticatedUsers": {
-          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
           "$uid": {
-            ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-            ".write": "auth != null && ($uid === auth.uid || root.child('parties').child($partyId).child('ownerId').val() === auth.uid) && ($uid !== auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists() || root.child('parties').child($partyId).child('ownerId').val() === auth.uid)"
+            ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || auth.uid === $uid)",
+            ".write": false
           }
         },
 
         "sync": {
           ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
           ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid",
-          ".validate": "newData.hasChildren(['updatedAt']) && (!newData.hasChild('positionMs') || newData.child('positionMs').isNumber()) && (!newData.hasChild('isPlaying') || newData.child('isPlaying').isBoolean()) && (!newData.hasChild('mediaUrl') || newData.child('mediaUrl').isString()) && (!newData.hasChild('storageKey') || newData.child('storageKey').isString()) && (!newData.hasChild('trackId') || newData.child('trackId').isString()) && newData.child('updatedAt').isNumber()"
+          ".validate": "!newData.exists() || newData.hasChild('updatedAt')"
         },
 
         "queue": {
-          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
           "$itemId": {
             ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || (!data.exists() && newData.child('suggestedByUid').val() === auth.uid && newData.child('status').val() === 'pending' && root.child('parties').child($partyId).child('members').child(auth.uid).exists()))"
+            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || (root.child('parties').child($partyId).child('members').child(auth.uid).exists() && ((!data.exists() && newData.exists() && newData.child('status').val() === 'pending' && newData.child('suggestedByUid').val() === auth.uid) || (data.exists() && !newData.exists() && data.child('suggestedByUid').val() === auth.uid && data.child('status').val() === 'pending'))))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['id', 'trackId', 'title', 'status', 'suggestedByUid', 'createdAt']) && newData.child('id').val() === $itemId && newData.child('status').val().matches(/^(pending|approved|rejected)$/))"
+          }
+        },
+
+        "mediaIndex": {
+          "$trackId": {
+            ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+            ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid"
           }
         },
 
@@ -78,36 +79,42 @@
           ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid"
         },
 
-        "mediaIndex": {
-          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-          ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid"
-        },
-
-        "live_lock": {
-          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-          "session": {
-            ".write": "auth != null && root.child('parties').child($partyId).child('ownerId').val() === auth.uid"
-          },
-          "signal": {
-            ".write": false,
-            "$msgId": {
-              ".write": "auth != null && (( !data.exists() && newData.exists() && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists()) && newData.child('from').val() === auth.uid) || (data.exists() && !newData.exists() && (data.child('from').val() === auth.uid || root.child('parties').child($partyId).child('ownerId').val() === auth.uid)) || (data.exists() && newData.exists() && data.child('from').val() === auth.uid && newData.child('from').val() === auth.uid))",
-              ".validate": "!newData.exists() || (newData.hasChildren(['from','type']) && newData.child('from').val() === auth.uid && newData.child('type').isString() && newData.child('type').val().length <= 64)"
-            }
+        "chat": {
+          "$messageId": {
+            ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists()) && ((!data.exists() && newData.exists() && newData.child('senderId').val() === auth.uid) || (data.exists() && !newData.exists() && (data.child('senderId').val() === auth.uid || root.child('parties').child($partyId).child('ownerId').val() === auth.uid)))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['senderId', 'text', 'createdAt']) && newData.child('senderId').val() === auth.uid && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 1000)"
           }
         },
 
         "webrtc_signaling": {
-          ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-          ".write": false,
-          ".indexOn": ["timestamp"],
           "$messageId": {
             ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
-            ".write": "auth != null && (( !data.exists() && newData.exists() && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists()) && newData.child('senderId').val() === auth.uid) || (data.exists() && !newData.exists() && (data.child('senderId').val() === auth.uid || root.child('parties').child($partyId).child('ownerId').val() === auth.uid)) || (data.exists() && newData.exists() && data.child('senderId').val() === auth.uid && newData.child('senderId').val() === auth.uid))",
-            ".validate": "!newData.exists() || (newData.hasChildren(['type', 'payload', 'senderId']) && newData.child('senderId').val() === auth.uid && newData.child('type').isString() && newData.child('type').val().length <= 64 && newData.child('payload').isString() && newData.child('payload').val().length <= 16384)",
-            ".indexOn": ["timestamp"]
+            ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists()) && ((!data.exists() && newData.exists() && newData.child('senderId').val() === auth.uid) || (data.exists() && !newData.exists() && (data.child('senderId').val() === auth.uid || root.child('parties').child($partyId).child('ownerId').val() === auth.uid)))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['type', 'payload', 'senderId']) && newData.child('senderId').val() === auth.uid && newData.child('type').isString() && newData.child('type').val().length <= 64 && newData.child('payload').isString() && newData.child('payload').val().length <= 16384)"
+          }
+        },
+
+        "live_lock": {
+          "session": {
+            ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+            ".write": false
+          },
+          "signal": {
+            "$messageId": {
+              ".read": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists())",
+              ".write": "auth != null && (root.child('parties').child($partyId).child('ownerId').val() === auth.uid || root.child('parties').child($partyId).child('members').child(auth.uid).exists()) && ((!data.exists() && newData.exists() && newData.child('from').val() === auth.uid) || (data.exists() && !newData.exists() && (data.child('from').val() === auth.uid || root.child('parties').child($partyId).child('ownerId').val() === auth.uid)))",
+              ".validate": "!newData.exists() || (newData.hasChildren(['from', 'type']) && newData.child('from').val() === auth.uid)"
+            }
           }
         }
+      }
+    },
+
+    "party_secrets": {
+      "$partyId": {
+        ".read": false,
+        ".write": false
       }
     },
 
@@ -116,17 +123,31 @@
       ".indexOn": ["timestamp"],
       "$partyId": {
         ".read": "auth != null",
-        ".write": "auth != null && ((!data.exists() && newData.child('ownerId').val() === auth.uid && newData.child('partyId').val() === $partyId) || (data.exists() && data.child('ownerId').val() === auth.uid) || (!newData.exists() && data.child('ownerId').val() === auth.uid))",
-        ".validate": "!newData.exists() || (newData.hasChildren(['partyId', 'partyName', 'ownerId', 'timestamp']) && newData.child('partyId').val() === $partyId && newData.child('ownerId').val() === auth.uid && !newData.hasChild('pin') && !newData.hasChild('ipAddress') && !newData.hasChild('port'))"
+        ".write": false,
+        ".validate": "!newData.exists() || (newData.hasChildren(['partyId', 'partyName', 'ownerId', 'timestamp']) && !newData.hasChild('pin') && !newData.hasChild('ipAddress') && !newData.hasChild('port'))"
+      }
+    },
+
+    "party_rate_limits": {
+      "$partyId": {
+        "$uid": {
+          ".read": false,
+          ".write": false
+        }
+      }
+    },
+
+    "party_cleanup_queue": {
+      "$partyId": {
+        ".read": false,
+        ".write": false
       }
     },
 
     "presence": {
-      ".read": "auth != null",
       "$userId": {
-        ".read": "auth != null",
-        ".write": "auth != null && auth.uid === $userId",
-        ".validate": "newData.hasChildren(['online', 'lastSeen']) && newData.child('online').isBoolean() && newData.child('lastSeen').isNumber()"
+        ".read": "auth != null && auth.uid === $userId",
+        ".write": "auth != null && auth.uid === $userId"
       }
     },
 
@@ -134,7 +155,7 @@
       "$userId": {
         ".read": "auth != null && auth.uid === $userId",
         ".write": "auth != null && auth.uid === $userId",
-        ".validate": "newData.hasChildren(['uid']) && newData.child('uid').val() === auth.uid"
+        ".validate": "!newData.exists() || (newData.hasChild('uid') && newData.child('uid').val() === auth.uid)"
       }
     }
   }
