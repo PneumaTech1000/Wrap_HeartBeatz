@@ -1,6 +1,6 @@
 # HeartBeatz — Production Remediation Plan
 
-**Status:** Phase 0 contracts COMPLETE · implementation of Phase 1+ pending  
+**Status:** Phase 0 contracts COMPLETE · Phase 1 DSP COMPLETE · Phase 2 Functions package COMPLETE (deploy pending)  
 **Baseline main:** `99fdd2b`  
 **Principle:** Security-boundary migration across Android, RTDB, Cloud Functions, and media Worker — not rules-only.
 
@@ -36,6 +36,7 @@ Canonical contracts, migration policy, venue modes, live_lock decision, and Func
 - **1.2** Engine lifetime for **all** JNI paths (process, setters, getters, spectrum, reset, concurrent close/recreate); safe lease before use; destroy off audio thread.
 
 ### Phase 2 — Backend lifecycle
+- **Code:** `functions/` + `PartyCloudFunctions.java` (see `docs/contracts/PHASE_2_STATUS.md`)
 - Functions: `createParty`, `joinParty`, `leaveParty`, `removeMember`, `closeParty` per Phase 0 contracts.
 - Hashed PIN verifier; rate limits; recoverable **saga** close (not one ACID transaction across RTDB+R2).
 - Authz + malformed-payload tests.

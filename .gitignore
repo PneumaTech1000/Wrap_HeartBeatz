@@ -22,3 +22,6 @@ local.properties
 **/.cxx/
 .claude/settings.local.jsonworkers/party-media/node_modules/
 workers/party-media/.wrangler/
+
+functions/node_modules/
+functions/lib/
