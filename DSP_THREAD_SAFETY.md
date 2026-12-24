@@ -1,19 +1,19 @@
-# DSP thread safety (Sound_Engine)
+# DSP thread safety (Phase 1.1 / 1.2)
 
-## Parameter transport
+## Parameter publication (ParamMailbox)
 
-UI/JNI writers update a **double-buffered** `ParamSnapshot` under a **write mutex**
-(`ParamMailbox`). The audio thread only **loads the published index** and reads
-that slot. Writers never mutate the slot the audio thread is reading.
+- **Triple buffer** (3 slots): writers (JNI, mutex-serialized) copy the published slot into a free slot that is neither published nor pinned by the audio thread, mutate it, then publish the new index with `release` ordering.
+- **Audio thread** calls `pinAndLoad()` / `unpin()` around `process()` — no mutex, no allocation on the audio path.
+- Writers never mutate the pinned or published snapshot under the reader.
+- If control updates arrive faster than audio consumes them, intermediate generations may be skipped; the latest published snapshot remains visible.
 
 ## Engine lifetime
 
-Every JNI entry that touches `Engine` uses `acquireEngine` / `releaseEngine`
-(process leases). `nativeDestroy` sets `alive = false`, waits for leases to
-reach zero, and **leaks the engine rather than use-after-free** if leases remain.
+- Native `leaseState`: bit 31 = shutdown, low bits = outstanding leases.
+- `tryAcquireLease` fails once shutdown is set; `nativeDestroy` sets shutdown, waits for zero leases (off audio thread), then deletes — or leaks if leases never drain (prefer leak over UAF).
+- Java `SoundEngine`: `closed` + `opDepth` on **all** JNI entry points (process, setters, spectrum). `close()` sets closed, waits for `opDepth == 0`, clears handle, then `nativeDestroy`.
 
-## SoundEngineHolder
+## Tests (recommended)
 
-`getCurrent()` is an `AtomicReference` load (non-blocking). It **never creates**
-an engine. `configure()` runs on the control plane only and unpublishes the
-previous engine before `close()`.
+- Concurrent process + parameter storms + close/recreate.
+- Host-native ThreadSanitizer build where practical.

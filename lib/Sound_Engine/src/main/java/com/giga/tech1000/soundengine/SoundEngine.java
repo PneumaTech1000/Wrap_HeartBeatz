@@ -2,7 +2,17 @@ package com.giga.tech1000.soundengine;
 
 import androidx.annotation.NonNull;
 
-/** Native DSPark host and real-time effect chain. */
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Native DSPark host and real-time effect chain.
+ * <p>
+ * Lifetime protocol (Phase 1.2): every JNI entry takes a Java operation lease
+ * via {@link #enter()} / {@link #leave()} so {@link #close()} can wait for
+ * in-flight setters, spectrum reads, and process callbacks before
+ * {@code nativeDestroy}. Native code adds a second lease layer with a shutdown bit.
+ */
 public final class SoundEngine implements AutoCloseable {
 
     static {
@@ -13,9 +23,15 @@ public final class SoundEngine implements AutoCloseable {
     private final int sampleRate;
     private final int maxBlockSize;
     private final int channelCount;
-    /** Java-side process depth; pairs with native processLeases. */
-    private final java.util.concurrent.atomic.AtomicInteger processDepth =
-            new java.util.concurrent.atomic.AtomicInteger(0);
+
+    /** True after {@link #close()} begins; new enter() fails. */
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+
+    /**
+     * In-flight Java operations (process, setters, getters, spectrum).
+     * close() waits until this is zero before destroying native memory.
+     */
+    private final AtomicInteger opDepth = new AtomicInteger(0);
 
     public SoundEngine(int sampleRate, int maxBlockSize, int channelCount) {
         if (sampleRate <= 0 || maxBlockSize <= 0 || channelCount <= 0) {
@@ -30,204 +46,266 @@ public final class SoundEngine implements AutoCloseable {
         }
     }
 
+    public int getSampleRate() {
+        return sampleRate;
+    }
+
+    public int getMaxBlockSize() {
+        return maxBlockSize;
+    }
+
+    public int getChannelCount() {
+        return channelCount;
+    }
+
+    public boolean isReleased() {
+        return closed.get() || nativeHandle == 0;
+    }
+
+    /**
+     * Begin a JNI-backed operation. Returns 0 if closed or handle is gone.
+     * Always pair with {@link #leave()} in a finally block when non-zero was used
+     * (leave is safe even when enter returned 0 if you always leave after enter).
+     */
+    private long enter() {
+        opDepth.incrementAndGet();
+        if (closed.get()) {
+            opDepth.decrementAndGet();
+            return 0L;
+        }
+        long handle = nativeHandle;
+        if (handle == 0L) {
+            opDepth.decrementAndGet();
+            return 0L;
+        }
+        return handle;
+    }
+
+    private void leave() {
+        opDepth.decrementAndGet();
+    }
+
     public void process(@NonNull float[] samples) {
         process(samples, samples.length);
     }
 
     /**
-     * Real-time safe entry: no-op if released. Never throws after release so
-     * Media3 callbacks cannot crash the audio pipeline during engine swap.
+     * Real-time entry: no-op if released. Never throws after release so Media3
+     * callbacks cannot crash the pipeline during engine swap.
      */
     public void process(@NonNull float[] samples, int sampleCount) {
         if (sampleCount <= 0) return;
         if (sampleCount > samples.length) {
             throw new IllegalArgumentException("sampleCount exceeds sample array length");
         }
-        long handle = nativeHandle;
-        if (handle == 0) return;
-        processDepth.incrementAndGet();
+        long handle = enter();
+        if (handle == 0L) return;
         try {
-            handle = nativeHandle;
-            if (handle == 0) return;
             nativeProcess(handle, samples, sampleCount);
         } finally {
-            processDepth.decrementAndGet();
+            leave();
         }
     }
 
-    public boolean isReleased() {
-        return nativeHandle == 0;
-    }
-
-    public void setEqualizerEnabled(boolean enabled) {
-        nativeSetEffectEnabled(requireHandle(), 0, enabled);
-    }
-
-    public void setEqualizerBand(int index, float frequency, float gainDb, float q, boolean enabled) {
-        nativeSetEqBand(requireHandle(), index, frequency, gainDb, q, enabled);
-    }
-
-    public void setStereoWideningEnabled(boolean enabled) {
-        nativeSetEffectEnabled(requireHandle(), 6, enabled);
-    }
-
-    public void setStereoWideningWidth(float width) {
-        nativeSetStereoWidth(requireHandle(), width);
-    }
-
-    public void setExciterEnabled(boolean enabled) {
-        nativeSetEffectEnabled(requireHandle(), 1, enabled);
-    }
-
-    public void setExciterAmount(float amount) {
-        nativeSetExciterAmount(requireHandle(), amount);
-    }
-
-    public void setExciterFrequency(float frequency) {
-        nativeSetExciterFrequency(requireHandle(), frequency);
-    }
-
-    public void setCompressorEnabled(boolean enabled) {
-        nativeSetEffectEnabled(requireHandle(), 2, enabled);
-    }
-
-    public void setCompressorThreshold(float threshold) {
-        nativeSetCompressorThreshold(requireHandle(), threshold);
-    }
-
-    public void setCompressorRatio(float ratio) {
-        nativeSetCompressorRatio(requireHandle(), ratio);
-    }
-
-    public void setCompressorAttack(float attack) {
-        nativeSetCompressorAttack(requireHandle(), attack);
-    }
-
-    public void setCompressorRelease(float release) {
-        nativeSetCompressorRelease(requireHandle(), release);
-    }
-
-    public void setLimiterEnabled(boolean enabled) {
-        nativeSetEffectEnabled(requireHandle(), 3, enabled);
-    }
-
-    public void setLimiterThreshold(float threshold) {
-        nativeSetLimiterThreshold(requireHandle(), threshold);
-    }
-
-    public void setLimiterRelease(float release) {
-        nativeSetLimiterRelease(requireHandle(), release);
-    }
-
-    public void setNoiseGateEnabled(boolean enabled) {
-        nativeSetEffectEnabled(requireHandle(), 4, enabled);
-    }
-
-    public void setNoiseGateThreshold(float threshold) {
-        nativeSetNoiseGateThreshold(requireHandle(), threshold);
-    }
-
-    public void setNoiseGateHysteresis(float hysteresis) {
-        nativeSetNoiseGateHysteresis(requireHandle(), hysteresis);
-    }
-
-    public void setNoiseGateAttack(float attack) {
-        nativeSetNoiseGateAttack(requireHandle(), attack);
-    }
-
-    public void setNoiseGateHold(float hold) {
-        nativeSetNoiseGateHold(requireHandle(), hold);
-    }
-
-    public void setNoiseGateRelease(float release) {
-        nativeSetNoiseGateRelease(requireHandle(), release);
-    }
-
-    public void setNoiseGateRange(float range) {
-        nativeSetNoiseGateRange(requireHandle(), range);
-    }
-
-    public void setNoiseGateDuckMode(boolean enabled) {
-        nativeSetNoiseGateDuckMode(requireHandle(), enabled);
-    }
-
-    public void setDeEsserEnabled(boolean enabled) {
-        nativeSetEffectEnabled(requireHandle(), 5, enabled);
-    }
-
-    public void setDeEsserThreshold(float threshold) {
-        nativeSetDeEsserThreshold(requireHandle(), threshold);
-    }
-
-    public void setDeEsserFrequency(float frequency) {
-        nativeSetDeEsserFrequency(requireHandle(), frequency);
-    }
-
-    public void setDeEsserAttack(float attack) {
-        nativeSetDeEsserAttack(requireHandle(), attack);
-    }
-
-    public void setDeEsserRelease(float release) {
-        nativeSetDeEsserRelease(requireHandle(), release);
-    }
-
-    public boolean isSpectrumDataReady() {
-        return nativeIsSpectrumDataReady(requireHandle());
-    }
-
-    public int getSpectrumNumBins() {
-        return nativeGetSpectrumNumBins(requireHandle());
-    }
-
-    public float getSpectrumBinFrequency(int binIndex) {
-        return nativeGetSpectrumBinFrequency(requireHandle(), binIndex);
-    }
-
-    public void getSpectrumMagnitudes(@NonNull float[] destination) {
-        nativeCopySpectrum(requireHandle(), destination, false);
-    }
-
-    public void getSpectrumPeakHold(@NonNull float[] destination) {
-        nativeCopySpectrum(requireHandle(), destination, true);
-    }
-
     private long requireHandle() {
-        long handle = nativeHandle;
-        if (handle == 0) {
-            throw new IllegalStateException("SoundEngine has been released");
+        long handle = enter();
+        if (handle == 0L) {
+            throw new IllegalStateException("SoundEngine is closed");
         }
         return handle;
     }
 
-    /**
-     * Retire handle first so new process() calls no-op, wait briefly for
-     * in-flight audio callbacks, then destroy native memory.
-     * Must not be called from the audio thread.
-     */
-    public int getSampleRate() { return sampleRate; }
-    public int getMaxBlockSize() { return maxBlockSize; }
-    public int getChannelCount() { return channelCount; }
+    /** Setter path: enter once, native call, leave. No-op if already closed. */
+    private void withHandle(HandleConsumer consumer) {
+        long handle = enter();
+        if (handle == 0L) return;
+        try {
+            consumer.accept(handle);
+        } finally {
+            leave();
+        }
+    }
 
+    @FunctionalInterface
+    private interface HandleConsumer {
+        void accept(long handle);
+    }
+
+    public void setEqualizerEnabled(boolean enabled) {
+        withHandle(h -> nativeSetEffectEnabled(h, 0, enabled));
+    }
+
+    public void setEqualizerBand(int index, float frequency, float gainDb, float q, boolean enabled) {
+        withHandle(h -> nativeSetEqBand(h, index, frequency, gainDb, q, enabled));
+    }
+
+    public void setStereoWideningEnabled(boolean enabled) {
+        withHandle(h -> nativeSetEffectEnabled(h, 6, enabled));
+    }
+
+    public void setStereoWideningWidth(float width) {
+        withHandle(h -> nativeSetStereoWidth(h, width));
+    }
+
+    public void setExciterEnabled(boolean enabled) {
+        withHandle(h -> nativeSetEffectEnabled(h, 1, enabled));
+    }
+
+    public void setExciterAmount(float amount) {
+        withHandle(h -> nativeSetExciterAmount(h, amount));
+    }
+
+    public void setExciterFrequency(float frequency) {
+        withHandle(h -> nativeSetExciterFrequency(h, frequency));
+    }
+
+    public void setCompressorEnabled(boolean enabled) {
+        withHandle(h -> nativeSetEffectEnabled(h, 2, enabled));
+    }
+
+    public void setCompressorThreshold(float threshold) {
+        withHandle(h -> nativeSetCompressorThreshold(h, threshold));
+    }
+
+    public void setCompressorRatio(float ratio) {
+        withHandle(h -> nativeSetCompressorRatio(h, ratio));
+    }
+
+    public void setCompressorAttack(float attack) {
+        withHandle(h -> nativeSetCompressorAttack(h, attack));
+    }
+
+    public void setCompressorRelease(float release) {
+        withHandle(h -> nativeSetCompressorRelease(h, release));
+    }
+
+    public void setLimiterEnabled(boolean enabled) {
+        withHandle(h -> nativeSetEffectEnabled(h, 3, enabled));
+    }
+
+    public void setLimiterThreshold(float threshold) {
+        withHandle(h -> nativeSetLimiterThreshold(h, threshold));
+    }
+
+    public void setLimiterRelease(float release) {
+        withHandle(h -> nativeSetLimiterRelease(h, release));
+    }
+
+    public void setNoiseGateEnabled(boolean enabled) {
+        withHandle(h -> nativeSetEffectEnabled(h, 4, enabled));
+    }
+
+    public void setNoiseGateThreshold(float threshold) {
+        withHandle(h -> nativeSetNoiseGateThreshold(h, threshold));
+    }
+
+    public void setNoiseGateHysteresis(float hysteresis) {
+        withHandle(h -> nativeSetNoiseGateHysteresis(h, hysteresis));
+    }
+
+    public void setNoiseGateAttack(float attack) {
+        withHandle(h -> nativeSetNoiseGateAttack(h, attack));
+    }
+
+    public void setNoiseGateHold(float hold) {
+        withHandle(h -> nativeSetNoiseGateHold(h, hold));
+    }
+
+    public void setNoiseGateRelease(float release) {
+        withHandle(h -> nativeSetNoiseGateRelease(h, release));
+    }
+
+    public void setNoiseGateRange(float range) {
+        withHandle(h -> nativeSetNoiseGateRange(h, range));
+    }
+
+    public void setNoiseGateDuckMode(boolean enabled) {
+        withHandle(h -> nativeSetNoiseGateDuckMode(h, enabled));
+    }
+
+    public void setDeEsserEnabled(boolean enabled) {
+        withHandle(h -> nativeSetEffectEnabled(h, 5, enabled));
+    }
+
+    public void setDeEsserThreshold(float threshold) {
+        withHandle(h -> nativeSetDeEsserThreshold(h, threshold));
+    }
+
+    public void setDeEsserFrequency(float frequency) {
+        withHandle(h -> nativeSetDeEsserFrequency(h, frequency));
+    }
+
+    public void setDeEsserAttack(float attack) {
+        withHandle(h -> nativeSetDeEsserAttack(h, attack));
+    }
+
+    public void setDeEsserRelease(float release) {
+        withHandle(h -> nativeSetDeEsserRelease(h, release));
+    }
+
+    public boolean isSpectrumDataReady() {
+        long handle = enter();
+        if (handle == 0L) return false;
+        try {
+            return nativeIsSpectrumDataReady(handle);
+        } finally {
+            leave();
+        }
+    }
+
+    public int getSpectrumNumBins() {
+        long handle = enter();
+        if (handle == 0L) return 0;
+        try {
+            return nativeGetSpectrumNumBins(handle);
+        } finally {
+            leave();
+        }
+    }
+
+    public float getSpectrumBinFrequency(int binIndex) {
+        long handle = enter();
+        if (handle == 0L) return 0f;
+        try {
+            return nativeGetSpectrumBinFrequency(handle, binIndex);
+        } finally {
+            leave();
+        }
+    }
+
+    public void copySpectrum(@NonNull float[] destination, boolean peakHold) {
+        long handle = enter();
+        if (handle == 0L) return;
+        try {
+            nativeCopySpectrum(handle, destination, peakHold);
+        } finally {
+            leave();
+        }
+    }
+
+    /**
+     * Closes the engine. Waits for in-flight Java operations, then destroys native
+     * state on this thread (must not be the audio thread). Safe to call twice.
+     */
     @Override
     public void close() {
-        long h;
-        synchronized (this) {
-            h = nativeHandle;
-            nativeHandle = 0;
+        if (!closed.compareAndSet(false, true)) {
+            return;
         }
-        if (h == 0L) return;
-
-        // Wait for Java-side process depth; nativeDestroy refuses UAF if leases remain.
-        final long deadline = System.nanoTime() + 500_000_000L;
-        while (processDepth.get() > 0 && System.nanoTime() < deadline) {
+        // Wait until every enter() has left (including concurrent process).
+        final long deadline = System.nanoTime() + 2_000_000_000L; // 2s
+        while (opDepth.get() > 0 && System.nanoTime() < deadline) {
             Thread.yield();
         }
-        if (processDepth.get() > 0) {
-            android.util.Log.e("SoundEngine",
-                    "close() processDepth still " + processDepth.get()
-                            + " — native may retain engine to avoid use-after-free");
+        if (opDepth.get() > 0) {
+            android.util.Log.e("SoundEngine", "close: opDepth still " + opDepth.get()
+                    + " after wait — proceeding to nativeDestroy");
         }
-        nativeDestroy(h);
+        long handle = nativeHandle;
+        nativeHandle = 0L;
+        if (handle != 0L) {
+            nativeDestroy(handle);
+        }
     }
 
     private static native long nativeCreate(int sampleRate, int maxBlockSize, int channelCount);

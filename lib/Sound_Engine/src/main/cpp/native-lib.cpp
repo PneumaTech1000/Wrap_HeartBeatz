@@ -20,9 +20,8 @@ constexpr int kEqBands = 10;
 
 /**
  * Immutable (from the audio thread's view) parameter snapshot.
- * Writers publish via ParamMailbox double-buffer; the audio thread only
- * loads a published index and reads that slot — never concurrent with writes
- * to the same slot.
+ * Writers publish via ParamMailbox triple-buffer; the audio thread pins a
+ * published slot so writers never mutate the snapshot under the reader.
  */
 struct ParamSnapshot {
     bool equalizerEnabled{false};
@@ -68,34 +67,74 @@ struct ParamSnapshot {
 };
 
 /**
- * Single-consumer (audio) / multi-producer (JNI, serialized by mutex) mailbox.
- * Publish protocol: copy published slot → mutate private slot → release index.
+ * Triple-buffer snapshot mailbox (single audio consumer, serialized JNI writers).
+ *
+ * Invariants:
+ * - Audio thread never takes writeMutex and never allocates.
+ * - Writer never mutates the slot currently pinned by the reader (readerSlot),
+ *   nor the currently published slot (copies from published into a free third slot).
+ * - Publication is a single atomic store of the new index (release).
+ * - If updates arrive faster than the audio thread consumes them, intermediate
+ *   snapshots may be skipped; the latest published generation remains visible.
  */
 struct ParamMailbox {
-    ParamSnapshot slots[2]{};
+    static constexpr int kSlots = 3;
+
+    ParamSnapshot slots[kSlots]{};
     std::atomic<int> published{0};
+    /** Slot index the audio thread is reading; -1 when not pinned. */
+    std::atomic<int> readerSlot{-1};
+    int writeSlot{0};
     std::mutex writeMutex;
 
     ParamSnapshot& beginWrite() {
         writeMutex.lock();
         const int pub = published.load(std::memory_order_acquire);
-        const int next = 1 - pub;
+        const int busy = readerSlot.load(std::memory_order_acquire);
+        int next = -1;
+        for (int i = 0; i < kSlots; ++i) {
+            if (i != pub && i != busy) {
+                next = i;
+                break;
+            }
+        }
+        if (next < 0) {
+            // Three slots always yield a free index when busy is -1 or equals pub;
+            // defensive fallback: prefer non-published.
+            next = (pub + 1) % kSlots;
+            if (next == busy) {
+                next = (pub + 2) % kSlots;
+            }
+        }
         slots[next] = slots[pub];
+        writeSlot = next;
         return slots[next];
     }
 
     void endWrite(ParamSnapshot& staging) {
         staging.generation += 1;
-        const int pub = published.load(std::memory_order_relaxed);
-        const int next = 1 - pub;
-        // staging must be slots[next]
-        (void)staging;
-        published.store(next, std::memory_order_release);
+        published.store(writeSlot, std::memory_order_release);
         writeMutex.unlock();
     }
 
-    const ParamSnapshot& load() const {
-        return slots[published.load(std::memory_order_acquire)];
+    /**
+     * Pin published slot for the duration of process(). Writer will not recycle
+     * this index until unpin(). No mutex on the audio path.
+     */
+    const ParamSnapshot& pinAndLoad() {
+        int idx = published.load(std::memory_order_acquire);
+        readerSlot.store(idx, std::memory_order_release);
+        // Prefer the newest published snapshot after the pin is visible to writers.
+        const int newest = published.load(std::memory_order_acquire);
+        if (newest != idx) {
+            readerSlot.store(newest, std::memory_order_release);
+            idx = newest;
+        }
+        return slots[idx];
+    }
+
+    void unpin() {
+        readerSlot.store(-1, std::memory_order_release);
     }
 };
 
@@ -118,6 +157,7 @@ struct Engine {
             mailbox.slots[0].eqQ[i] = 1.f;
             mailbox.slots[0].eqOn[i] = false;
             mailbox.slots[1] = mailbox.slots[0];
+            mailbox.slots[2] = mailbox.slots[0];
             equalizer.setBand(i, defaultFrequencies[i], 0.f, 1.f);
             equalizer.setBandEnabled(i, false);
         }
@@ -140,7 +180,7 @@ struct Engine {
         stereoWidth.setWidth(1.0f);
 
         appliedGeneration = 0;
-        alive.store(true, std::memory_order_release);
+        leaseState.store(0, std::memory_order_release);
     }
 
     void applySnapshot(const ParamSnapshot& s) noexcept {
@@ -181,12 +221,22 @@ struct Engine {
     }
 
     void process(float* interleaved, int sampleCount) noexcept {
-        applySnapshot(mailbox.load());
+        if (interleaved == nullptr || sampleCount <= 0) {
+            return;
+        }
+        const ParamSnapshot& snap = mailbox.pinAndLoad();
+        applySnapshot(snap);
 
         const int channels = spec.numChannels;
-        if (channels <= 0 || sampleCount <= 0) return;
+        if (channels <= 0) {
+            mailbox.unpin();
+            return;
+        }
         const int availableFrames = sampleCount / channels;
-        if (availableFrames <= 0) return;
+        if (availableFrames <= 0) {
+            mailbox.unpin();
+            return;
+        }
 
         for (int frameOffset = 0; frameOffset < availableFrames; frameOffset += spec.maxBlockSize) {
             const int frames = std::min(spec.maxBlockSize, availableFrames - frameOffset);
@@ -223,6 +273,7 @@ struct Engine {
                 }
             }
         }
+        mailbox.unpin();
     }
 
     dspark::AudioSpec spec;
@@ -248,8 +299,13 @@ struct Engine {
     ParamMailbox mailbox;
     uint32_t appliedGeneration{0};
 
-    std::atomic<bool> alive{true};
-    std::atomic<int> processLeases{0};
+    /**
+     * Bit 31 = shutting down (no new leases).
+     * Bits 0..30 = outstanding JNI/audio leases.
+     * tryAcquire never observes a deleted Engine: destroy waits for zero leases
+     * after setting the shutdown bit, then deletes.
+     */
+    std::atomic<uint32_t> leaseState{0};
 
     static constexpr float defaultFrequencies[10] = {
             31.0f, 62.0f, 125.0f, 250.0f, 500.0f,
@@ -262,26 +318,44 @@ Engine* fromHandle(jlong handle) {
     return reinterpret_cast<Engine*>(handle);
 }
 
+constexpr uint32_t kLeaseShutdownBit = 0x80000000u;
+constexpr uint32_t kLeaseCountMask = 0x7fffffffu;
+
+bool tryAcquireLease(Engine* engine) {
+    uint32_t cur = engine->leaseState.load(std::memory_order_acquire);
+    for (;;) {
+        if ((cur & kLeaseShutdownBit) != 0) {
+            return false;
+        }
+        const uint32_t next = cur + 1u;
+        if (engine->leaseState.compare_exchange_weak(
+                cur, next, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            return true;
+        }
+    }
+}
+
+void releaseLease(Engine* engine) {
+    if (engine != nullptr) {
+        engine->leaseState.fetch_sub(1u, std::memory_order_acq_rel);
+    }
+}
+
 /**
- * Acquire a process lease for any JNI touch of Engine.
- * Returns nullptr if handle is dead or shutting down.
+ * Acquire a lease for any JNI/audio touch of Engine.
+ * Safe against concurrent nativeDestroy: shutdown bit is set before delete,
+ * and tryAcquire fails once shutdown is visible. The pointer remains valid
+ * until all leases drain.
  */
 Engine* acquireEngine(jlong handle) {
     auto* engine = fromHandle(handle);
     if (engine == nullptr) return nullptr;
-    if (!engine->alive.load(std::memory_order_acquire)) return nullptr;
-    engine->processLeases.fetch_add(1, std::memory_order_acq_rel);
-    if (!engine->alive.load(std::memory_order_acquire)) {
-        engine->processLeases.fetch_sub(1, std::memory_order_acq_rel);
-        return nullptr;
-    }
+    if (!tryAcquireLease(engine)) return nullptr;
     return engine;
 }
 
 void releaseEngine(Engine* engine) {
-    if (engine != nullptr) {
-        engine->processLeases.fetch_sub(1, std::memory_order_acq_rel);
-    }
+    releaseLease(engine);
 }
 
 template <typename Function>
@@ -313,15 +387,24 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_giga_tech1000_soundengine_SoundEngine_nativeDestroy(JNIEnv*, jclass, jlong handle) {
     auto* engine = fromHandle(handle);
     if (engine == nullptr) return;
-    engine->alive.store(false, std::memory_order_release);
 
-    // Wait until all leases drain. Prefer leak over use-after-free.
-    constexpr int kMaxSpins = 200000; // generous; configure runs off audio thread
+    // Publish shutdown: no new leases. Must run off the audio thread.
+    uint32_t cur = engine->leaseState.load(std::memory_order_acquire);
+    for (;;) {
+        const uint32_t next = cur | kLeaseShutdownBit;
+        if (engine->leaseState.compare_exchange_weak(
+                cur, next, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            break;
+        }
+    }
+
+    constexpr int kMaxSpins = 2000000;
     int spins = 0;
-    while (engine->processLeases.load(std::memory_order_acquire) > 0 && spins < kMaxSpins) {
+    while ((engine->leaseState.load(std::memory_order_acquire) & kLeaseCountMask) != 0
+           && spins < kMaxSpins) {
         ++spins;
     }
-    if (engine->processLeases.load(std::memory_order_acquire) > 0) {
+    if ((engine->leaseState.load(std::memory_order_acquire) & kLeaseCountMask) != 0) {
         __android_log_print(ANDROID_LOG_ERROR, kTag,
                             "nativeDestroy: leases still held after wait — leaking engine to avoid UAF");
         return;
