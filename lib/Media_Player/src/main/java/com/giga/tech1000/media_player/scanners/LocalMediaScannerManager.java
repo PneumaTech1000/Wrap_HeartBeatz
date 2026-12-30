@@ -301,16 +301,29 @@ public class LocalMediaScannerManager {
                     repository.dao.insertPlaylists(currentPlaylists);
                     repository.dao.deletePlaylistsExcept(currentPlaylistIds);
 
-                    // 9. Sync Playlist Members
+                    // 9. Sync Playlist Members (skip song IDs not in local library — FK safe)
                     Map<Long, List<Long>> playlistMembers = scanner.scanPlaylistMembers();
+                    java.util.HashSet<Long> librarySongIds = new java.util.HashSet<>(
+                            repository.dao.getAllSongIds());
                     for (Map.Entry<Long, List<Long>> entry : playlistMembers.entrySet()) {
                         long playlistId = entry.getKey();
                         List<Long> songIds = entry.getValue();
+                        if (songIds == null || songIds.isEmpty()) {
+                            repository.dao.syncPlaylistMembers(playlistId, new ArrayList<>());
+                            continue;
+                        }
                         List<PlaylistSongCrossRef> refs = new ArrayList<>();
                         for (long songId : songIds) {
-                            refs.add(new PlaylistSongCrossRef(playlistId, songId));
+                            if (librarySongIds.contains(songId)) {
+                                refs.add(new PlaylistSongCrossRef(playlistId, songId));
+                            }
                         }
-                        repository.dao.syncPlaylistMembers(playlistId, refs);
+                        try {
+                            repository.dao.syncPlaylistMembers(playlistId, refs);
+                        } catch (Exception e) {
+                            android.util.Log.w("LocalMediaScanner",
+                                    "syncPlaylistMembers failed for playlist " + playlistId, e);
+                        }
                     }
 
                     // 10. Update Global Repository to reflect changes in UI

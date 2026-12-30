@@ -248,10 +248,31 @@ public interface LibraryDao {
     @Query("DELETE FROM playlist_songs WHERE playlistId = :playlistId")
     void clearPlaylistMembers(long playlistId);
 
+    /**
+     * Replace playlist membership. Only inserts cross-refs whose {@code songId}
+     * already exists in {@code songs} and whose {@code playlistId} exists —
+     * MediaStore can list members for tracks that were never imported or were removed.
+     */
     @Transaction
     default void syncPlaylistMembers(long playlistId, List<PlaylistSongCrossRef> refs) {
         clearPlaylistMembers(playlistId);
-        addSongsToPlaylist(refs);
+        if (refs == null || refs.isEmpty()) {
+            return;
+        }
+        if (getPlaylistByIdSync(playlistId) == null) {
+            return;
+        }
+        java.util.HashSet<Long> knownSongs = new java.util.HashSet<>(getAllSongIds());
+        java.util.ArrayList<PlaylistSongCrossRef> valid = new java.util.ArrayList<>(refs.size());
+        for (PlaylistSongCrossRef ref : refs) {
+            if (ref == null) continue;
+            if (ref.playlistId != playlistId) continue;
+            if (!knownSongs.contains(ref.songId)) continue;
+            valid.add(ref);
+        }
+        if (!valid.isEmpty()) {
+            addSongsToPlaylist(valid);
+        }
     }
 
     @Query("SELECT * FROM playlists ORDER BY dateAdded DESC")
