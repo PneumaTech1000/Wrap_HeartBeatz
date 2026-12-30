@@ -390,9 +390,11 @@ public class EnhancedFirebasePartyHostRepository extends FirebaseRepository impl
                         PartyLog.w("EnhancedFirebasePartyHostRepository", "Party media purge schedule failed", e);
                     }
                     try {
-                        com.giga.tech1000.heartbeatz.architecture.media.PartyMediaLifecycle.onPartyClosed(closingPartyId);
+                        HeartBeatzApp.container(appContext)
+                                .partyMediaLifecycle()
+                                .purgeParty(closingPartyId);
                     } catch (Exception e) {
-                        PartyLog.w("EnhancedFirebasePartyHostRepository", "PartyMediaLifecycle close failed", e);
+                        PartyLog.w("EnhancedFirebasePartyHostRepository", "PartyMediaLifecycle purge failed", e);
                     }
                     updateUserPresence(getCurrentUserId(), false);
                     hostedPartyLiveData.postValue(null);

@@ -14,9 +14,11 @@ import androidx.annotation.Nullable;
 public final class PartySyncTimeline {
 
     /** @deprecated Prefer TimeEngine thresholds. */
+    @Deprecated
     public static final long SEEK_THRESHOLD_MS = 80L;
 
     /** @deprecated Prefer TimeEngine.HARD_DRIFT_MS. */
+    @Deprecated
     public static final long HARD_SEEK_THRESHOLD_MS = 100L;
 
     private final PartyServerClock clock = PartyServerClock.get();
