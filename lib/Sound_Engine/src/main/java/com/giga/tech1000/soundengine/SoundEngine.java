@@ -283,6 +283,16 @@ public final class SoundEngine implements AutoCloseable {
         }
     }
 
+    /** Live spectrum magnitudes in dB (same bins as {@link #getSpectrumNumBins()}). */
+    public void getSpectrumMagnitudes(@NonNull float[] destination) {
+        copySpectrum(destination, false);
+    }
+
+    /** Peak-hold spectrum magnitudes in dB. */
+    public void getSpectrumPeakHold(@NonNull float[] destination) {
+        copySpectrum(destination, true);
+    }
+
     /**
      * Closes the engine. Waits for in-flight Java operations, then destroys native
      * state on this thread (must not be the audio thread). Safe to call twice.
